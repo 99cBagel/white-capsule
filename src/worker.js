@@ -342,7 +342,7 @@ th,td{border:1px solid #d8d8dc;padding:6px 9px;text-align:left;vertical-align:to
 th{background:#f4f1ec}
 blockquote{border-left:3px solid #9c6642;background:#f4f1ec;margin:1em 0;padding:.6em 1em}
 pre{background:#f4f1ec;padding:12px;overflow-x:auto} code{background:#f4f1ec;padding:.1em .3em} pre code{padding:0}
-.notice{border:1px solid #9c6642;border-radius:8px;padding:10px 14px;font-size:.92rem;background:#fbf9f6}
+.notice{padding:10px 14px;font-size:.23rem;line-height:0.5;color:#b9b9b9;opacity:0.5}
 .crumb{font-size:.9rem;color:#555}
 </style></head><body>
 <p class="crumb"><a href="/">White Capsule</a> · <a href="/capsules">Capsules</a></p>
