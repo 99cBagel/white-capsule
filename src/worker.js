@@ -422,33 +422,25 @@ export default {
     if (url.pathname === "/mcp") {
       if (request.method === "GET") {
         // A browser-style GET is a human or a browse-mode agent landing
-        // on the endpoint as if it were a webpage. Answer with
-        // directions instead of a bare 405. An MCP client opening an
-        // event stream (Accept: text/event-stream) still gets 405 —
+        // on the endpoint as if it were a webpage: serve the landing
+        // page itself (same content and styling as /), from the static
+        // assets — one source, no copied HTML. An MCP client opening
+        // an event stream (Accept: text/event-stream) still gets 405 —
         // this server speaks POST-only JSON-RPC, per the MCP spec's
         // Allow-header rule.
         const accept = request.headers.get("accept") || "";
         if (accept.includes("text/event-stream")) {
           return new Response(JSON.stringify({ error: "Method not allowed" }), { status: 405, headers: { "content-type": "application/json", allow: "POST", "strict-transport-security": HSTS } });
         }
-        const page = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
-<title>White Capsule MCP — how to connect</title></head>
-<body>
-<h1>This is an MCP endpoint, not a webpage</h1>
-<p>https://cap.keeg.uk/mcp answers MCP (Model Context Protocol)
-requests sent by POST. It cannot be opened or read as a webpage —
-a browser GET returns no capsule data.</p>
-<p><strong>To use the White Capsule:</strong> open it through your
-AI agent's custom-connector feature and add this endpoint:
-https://cap.keeg.uk/mcp — then ask the agent about the Snail32
-board. Step-by-step connect demos are on the landing page:
-https://cap.keeg.uk/</p>
-<p>If your chat has no custom-connector feature, it cannot connect
-to this capsule — that is a limit of the chat, not an error on this
-site.</p>
-</body></html>`;
-        return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "strict-transport-security": HSTS } });
+        const landing = env.ASSETS
+          ? await env.ASSETS.fetch(new URL("/", url.origin))
+          : null;
+        if (landing) {
+          const headers = new Headers(landing.headers);
+          headers.set("strict-transport-security", HSTS);
+          return new Response(landing.body, { status: 200, headers });
+        }
+        return new Response(null, { status: 302, headers: { location: new URL("/", url.origin).href, "strict-transport-security": HSTS } });
       }
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
       let message;
