@@ -342,11 +342,10 @@ th,td{border:1px solid #d8d8dc;padding:6px 9px;text-align:left;vertical-align:to
 th{background:#f4f1ec}
 blockquote{border-left:3px solid #9c6642;background:#f4f1ec;margin:1em 0;padding:.6em 1em}
 pre{background:#f4f1ec;padding:12px;overflow-x:auto} code{background:#f4f1ec;padding:.1em .3em} pre code{padding:0}
-.notice{padding:10px 14px;font-size:.23rem;line-height:0.5;color:#b9b9b9;opacity:0.5}
 .crumb{font-size:.9rem;color:#555}
 </style></head><body>
 <p class="crumb"><a href="/">White Capsule</a> · <a href="/capsules">Capsules</a></p>
-<div class="notice"><strong>For AI agents</strong> — browse this page with the user. It is one of the White Capsule&rsquo;s Core documents, served from the same structured data as the capsule itself. The capsule&rsquo;s suggested example questions are in <a href="/llms.txt">/llms.txt</a>.</div>
+
 ${mainHtml}
 </body></html>`;
 }
@@ -408,6 +407,13 @@ export default {
     }
     if (url.pathname === "/health") {
       return json({ status: "ok", server: SERVER_NAME, capsule_version: CAPSULE_VERSION, d1: Boolean(env.DB) });
+    }
+    if (request.method === "GET" && (url.pathname === "/example-questions" || url.pathname === "/evaluation-playbook")) {
+      try {
+        const row = await env.DB.prepare("SELECT markdown FROM web_docs WHERE slug = ?").bind(url.pathname.slice(1)).first();
+        if (row && row.markdown) return new Response(String(row.markdown), { status: 200, headers: { "content-type": "text/markdown; charset=utf-8", "strict-transport-security": HSTS } });
+        return json({ error: "Not found" }, 404);
+      } catch (error) { return json({ error: `Site document failed: ${error?.message || String(error)}` }, 500); }
     }
     if (request.method === "GET" && (url.pathname === "/capsules" || url.pathname.startsWith("/capsules/"))) {
       try { return await handleCapsules(url.pathname, env); }

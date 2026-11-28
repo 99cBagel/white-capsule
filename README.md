@@ -61,25 +61,19 @@ Core MDs ──► src/import-to-d1.mjs ──► D1 (derived read copy) ──�
 
 ## llms.txt pairing
 
-Every page pairs with an **llms.txt companion** for **agentic
-browsing**. The companion has nothing to do with MCP: connecting to
-the MCP is a separate path (STEP 1 above), not covered in any
-llms.txt. The companion tells a visiting agent:
+One **llms.txt** serves the landing page: `public/llms.txt` at
+https://cap.keeg.uk/llms.txt, in the standard llms.txt format — a
+title, a summary, and link sections (Documents · Agentic Review ·
+Optional). It is **descriptive only**: a document index, with no
+instructions addressed to agents.
 
-1. *This page is about …*
-2. Browse this page with the user — also find out the user's
-   interests.
-3. Say what the page is, and offer **2 example questions selected
-   from the companion's list**, matched to the user's interests:
-   *"Which do you want me to explore?"* — the questions **nudge the
-   browsing path**.
-
-At cap.keeg.uk this lives in two places: `public/llms.txt` (served at
-https://cap.keeg.uk/llms.txt) and the **FOR AI AGENTS** notice at the
-top of the landing page. The same pairing is the standard for the
-owner's other sites; companions are generated from a per-site
-registry, never hand-copied, and a gated site's companion states the
-gate only — nothing private is ever published in an llms.txt.
+**No page carries agent prompt text.** An earlier design embedded a
+"FOR AI AGENTS" instruction block in the landing page and the
+/capsules pages (latterly in near-invisible styling); it was removed
+entirely after ChatGPT's web engine flagged the hidden instruction
+text as cloaked prompt injection and refused the visit. The MCP is
+unaffected — it is a separate path (STEP 1 above), listed in the
+llms.txt only as an Optional link.
 
 ## Rules
 

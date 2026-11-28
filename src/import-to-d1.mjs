@@ -61,10 +61,11 @@ line(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);`);
 line(`CREATE TABLE IF NOT EXISTS docs (file TEXT PRIMARY KEY, kind TEXT, status TEXT NOT NULL, note TEXT);`);
 line(`CREATE TABLE IF NOT EXISTS doc_sections (doc TEXT NOT NULL, idx INTEGER NOT NULL, title TEXT, body TEXT, PRIMARY KEY (doc, idx));`);
 line(`CREATE TABLE IF NOT EXISTS doc_texts (doc TEXT PRIMARY KEY, markdown TEXT);`);
+line(`CREATE TABLE IF NOT EXISTS web_docs (slug TEXT PRIMARY KEY, markdown TEXT);`);
 line(`CREATE TABLE IF NOT EXISTS fact_rows (doc TEXT NOT NULL, section TEXT, item TEXT, "reference" TEXT, snail32 TEXT, status TEXT, note TEXT);`);
 // Retired by the Core-MD migration (2026-11-27): the old JSON-fed tables.
 for (const t of ["spec_fields", "comparison_rows", "sourcing", "compliance_rows"]) line(`DROP TABLE IF EXISTS ${t};`);
-for (const t of ["meta", "docs", "doc_sections", "fact_rows", "doc_texts"]) line(`DELETE FROM ${t};`);
+for (const t of ["meta", "docs", "doc_sections", "fact_rows", "doc_texts", "web_docs"]) line(`DELETE FROM ${t};`);
 
 for (const [k, v] of Object.entries(META)) {
   line(`INSERT INTO meta (key, value) VALUES (${esc(k)}, ${esc(v)});`);
@@ -75,6 +76,13 @@ for (const [k, v] of Object.entries(META)) {
 // Worker reads it back from meta at initialize time.
 const exampleQuestions = readFileSync(join(root, "space", "snail32", "example-questions.md"), "utf8");
 line(`INSERT INTO meta (key, value) VALUES ('example_questions', '${exampleQuestions.replace(/'/g, "''")}');`);
+// Site documents for the browsing site (linked from llms.txt, served
+// at cap.keeg.uk/<slug>). The MCP never reads web_docs — the playbook
+// stays out of the capsule's MCP data, as decided.
+for (const [slug, file] of [["example-questions", "example-questions.md"], ["evaluation-playbook", "evaluation-playbook.md"]]) {
+  const text = readFileSync(join(root, "space", "snail32", file), "utf8");
+  line(`INSERT INTO web_docs (slug, markdown) VALUES ('${slug}', '${text.replace(/'/g, "''")}');`);
+}
 
 const manifest = JSON.parse(readText("docs-manifest.json"));
 for (const d of manifest.expected_docs) {
