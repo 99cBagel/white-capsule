@@ -11,6 +11,7 @@
 - [Pinout](https://cap.keeg.uk/capsules/pinout): GPIO map, peripheral assignment, ESP32-S3 footprint comparison
 - [SDK quickstart](https://cap.keeg.uk/capsules/sdk): firmware bring-up and ESP-IDF porting notes
 - [Ref Design](https://cap.keeg.uk/capsules/reference-designs): five reference designs adapted from ESP32 applications
+- [All documents](https://cap.keeg.uk/capsules/all.md): the four documents above in one markdown file
 
 ## Agentic Review
 

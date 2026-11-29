@@ -252,7 +252,9 @@ async function handleMcp(message, env) {
 // the MCP serves them to connected agents, and these routes serve
 // the same D1 rows to browsing agents and humans. One source — an
 // import updates both paths. Routes: GET /capsules (index),
-// GET /capsules/<id> (HTML), GET /capsules/<id>.md (markdown).
+// GET /capsules/<id> (HTML), GET /capsules/<id>.md (markdown),
+// GET /capsules/all.md (all four documents as one markdown file —
+// a single fetch for browse-mode agents without MCP, e.g. Gemini).
 const CAPSULE_DOC_TITLES = {
   datasheet: "Snail32 Datasheet",
   pinout: "Snail32 Pinout",
@@ -349,6 +351,16 @@ pre{background:#f4f1ec;padding:12px;overflow-x:auto} code{background:#f4f1ec;pad
 ${mainHtml}
 </body></html>`;
 }
+async function getDocMarkdown(db, id) {
+  // Preferred source: the doc's full original markdown (doc_texts).
+  try {
+    const row = await db.prepare("SELECT markdown FROM doc_texts WHERE doc = ?").bind(id).first();
+    if (row && row.markdown) return String(row.markdown);
+  } catch { /* doc_texts not imported yet — fall back to sections */ }
+  const sections = await qAll(db, "SELECT idx, title, body FROM doc_sections WHERE doc = ? ORDER BY idx", [id]);
+  if (!sections.length) return null;
+  return sections.map((s) => (s.title ? `## ${s.title}\n\n${s.body || ""}` : (s.body || ""))).join("\n\n") + "\n";
+}
 async function handleCapsules(pathname, env) {
   const db = requireDb(env);
   if (pathname === "/capsules" || pathname === "/capsules/") {
@@ -368,23 +380,25 @@ async function handleCapsules(pathname, env) {
     }).join("");
     const html = capsulePage("Capsules", `<h1>White Capsule — Capsules</h1>
 <p>The Core documents of the Snail32 capsule, served from D1 — the same structured data the MCP directory serves. Four documents:</p>
-<ul>${items}</ul>`);
+<ul>${items}</ul>
+<p>All four in one file: <a href="/capsules/all.md">all.md</a> (markdown).</p>`);
     return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "strict-transport-security": HSTS } });
+  }
+  if (pathname === "/capsules/all.md") {
+    const parts = [];
+    for (const id of BROWSABLE_DOCS) {
+      const raw = await getDocMarkdown(db, id);
+      if (!raw) return json({ error: "Not found" }, 404);
+      parts.push(raw.replace(/\s+$/, ""));
+    }
+    const all = parts.join("\n\n---\n\n") + "\n";
+    return new Response(all, { status: 200, headers: { "content-type": "text/markdown; charset=utf-8", "strict-transport-security": HSTS } });
   }
   const m = pathname.match(/^\/capsules\/([a-z0-9-]+?)(\.md)?$/);
   if (m && BROWSABLE_DOCS.includes(m[1])) {
     const id = m[1];
-    // Preferred source: the doc's full original markdown (doc_texts).
-    let raw = null;
-    try {
-      const row = await db.prepare("SELECT markdown FROM doc_texts WHERE doc = ?").bind(id).first();
-      if (row && row.markdown) raw = String(row.markdown);
-    } catch { /* doc_texts not imported yet — fall back to sections */ }
-    if (!raw) {
-      const sections = await qAll(db, "SELECT idx, title, body FROM doc_sections WHERE doc = ? ORDER BY idx", [id]);
-      if (!sections.length) return json({ error: "Not found" }, 404);
-      raw = sections.map((s) => (s.title ? `## ${s.title}\n\n${s.body || ""}` : (s.body || ""))).join("\n\n") + "\n";
-    }
+    const raw = await getDocMarkdown(db, id);
+    if (!raw) return json({ error: "Not found" }, 404);
     if (m[2]) {
       return new Response(raw, { status: 200, headers: { "content-type": "text/markdown; charset=utf-8", "strict-transport-security": HSTS } });
     }
