@@ -38,6 +38,7 @@ button { appearance: none; border: 0; border-radius: 8px; background: #267cd1; c
 button:active, button.is-down { background: #1a5c96; transform: translateY(4px); box-shadow: 0 0 0 #123f66, 0 2px 4px rgba(0, 10, 18, 0.18); transition: transform 0.05s ease, box-shadow 0.05s ease, background-color 0.05s ease; }
 .videos a { color: #267cd1; text-decoration: none; font-weight: 600; }
 .copied-note { display: none; color: #000; font-size: 14.5px; margin: 2px 0 10px; }
+.film video { width: min(360px, 100%); height: auto; display: block; border-radius: 10px; background: #000; }
 @media print { body { background: #fff; } button { display: none; } }
 </style>
 </head>
@@ -51,6 +52,10 @@ button:active, button.is-down { background: #1a5c96; transform: translateY(4px);
 </div>
 </div>
 
+
+<h1>WATCH <span class="cb">the film</span></h1>
+<p>AI Agent is blind. &mdash; the White Capsule Service film (45 seconds).</p>
+<div class="film"><video controls playsinline preload="metadata" src="/assets/ai-is-blind.mp4"></video></div>
 
 <h1>ABOUT <span class="cb">Snail32</span></h1>
 <p>a concept microcontroller board — a RISC-V dual-core chip at 320 MHz with Wi-Fi 6 and Bluetooth 5.3 LE, in the same package and footprint as the ESP32-S3, with more economic value, and faster connection, and lower MOQ.</p>
