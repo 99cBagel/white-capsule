@@ -42,9 +42,6 @@
 </head>
 <body>
 
-<div id="tab-block" hidden style="position:fixed; inset:0; background:var(--bg); z-index:50; padding:56px 22px;">
-  <div style="max-width:640px; margin:0 auto;">
-    <div class="mark" style="margin-top:0;">WHITE CAPSULE SERVICE</div>
     <h1 style="font-size:24px; font-weight:400; margin:30px 0 10px;">Checkout is already open in another tab.</h1>
     <p style="font-size:15px; line-height:1.6; color:var(--mut);">Only one checkout tab runs at a time. Continue in the first tab — when it closes, this tab takes over automatically.</p>
   </div>
@@ -223,52 +220,7 @@
   });
 </script>
 
-<script>
-  // Single-tab rule: only one live checkout tab per browser.
-  (function () {
-    const TAB_KEY = "wc-checkout-tab";
-    const LOCK_KEY = "wc-checkout-lock";
-    const STALE_MS = 6000;
-    let tabId = sessionStorage.getItem(TAB_KEY);
-    if (!tabId) {
-      tabId = Math.random().toString(36).slice(2) + Date.now().toString(36);
-      sessionStorage.setItem(TAB_KEY, tabId);
-    }
-    const block = document.getElementById("tab-block");
-    const bc = ("BroadcastChannel" in window) ? new BroadcastChannel("wc-checkout") : null;
-    let owner = false;
-    function readLock() { try { return JSON.parse(localStorage.getItem(LOCK_KEY) || "null"); } catch (e) { return null; } }
-    function claim() {
-      localStorage.setItem(LOCK_KEY, JSON.stringify({ tab: tabId, ts: Date.now() }));
-      owner = true;
-      block.hidden = true;
-      if (bc) bc.postMessage("claimed");
-    }
-    function evaluate() {
-      const lock = readLock();
-      if (!lock || lock.tab === tabId || (Date.now() - lock.ts > STALE_MS)) { claim(); return; }
-      owner = false;
-      block.hidden = false;
-    }
-    setInterval(function () {
-      if (owner) {
-        const lock = readLock();
-        if (lock && lock.tab !== tabId) { owner = false; block.hidden = false; return; }
-        localStorage.setItem(LOCK_KEY, JSON.stringify({ tab: tabId, ts: Date.now() }));
-      } else { evaluate(); }
-    }, 2000);
-    window.addEventListener("storage", function (e) { if (e.key === LOCK_KEY) evaluate(); });
-    if (bc) bc.onmessage = function () { evaluate(); };
-    window.addEventListener("beforeunload", function () {
-      if (owner) {
-        const lock = readLock();
-        if (lock && lock.tab === tabId) localStorage.removeItem(LOCK_KEY);
-        if (bc) bc.postMessage("released");
-      }
-    });
-    evaluate();
-  })();
-</script>
+
 
 <script>
   // Return flow: after the email link confirms the account, the return
