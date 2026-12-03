@@ -75,7 +75,7 @@
         <div class="msg">Confirmed — <b id="reg-done-email"></b></div>
         <div class="msg" style="color:var(--mut);">Step 1 is complete. Continue to Step 2.</div>
       </div>
-      <div class="recv">You receive — <b>a confirmed account; your contract copy, draft delivery, and service messages all arrive at this email</b></div>
+      <div class="recv" id="step1-recv">You receive — <b>a confirmed account; your contract copy, draft delivery, and service messages all arrive at this email</b></div>
     </div>
   </section>
 
@@ -210,6 +210,8 @@
       document.getElementById("reg-area").hidden = true;
       document.getElementById("reg-done").hidden = false;
       document.getElementById("reg-done-email").textContent = email;
+      const recv = document.getElementById("step1-recv");
+      if (recv) recv.hidden = true;
       const s1 = document.getElementById("step1");
       const s2 = document.getElementById("step2");
       if (s1) s1.classList.remove("active");
