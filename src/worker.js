@@ -502,7 +502,7 @@ async function findReturnIncident(env, code) {
   if (!code) return null;
   const db = requireDb(env);
   const codeHash = await sha256Hex(code);
-  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, consent_tier FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return null;
   return row;
 }
@@ -513,7 +513,7 @@ async function checkoutResume(request, env) {
   if (!row) return json({ ok: false }, 401);
   const db = requireDb(env);
   const caseRow = await db.prepare("SELECT case_id, tier, fee, deposit, status FROM cases WHERE incident_id = ? ORDER BY id DESC LIMIT 1").bind(row.id).first();
-  return json({ ok: true, email: row.email, incident_id: row.id, consented: Boolean(row.consent_at), consent_at: row.consent_at || null, case: caseRow || null });
+  return json({ ok: true, email: row.email, incident_id: row.id, consented: Boolean(row.consent_at), consent_at: row.consent_at || null, consent_tier: row.consent_tier || null, case: caseRow || null });
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
@@ -529,9 +529,17 @@ const AGREEMENT_CLAUSES = [
   ["Indemnity", "The Client indemnifies and holds harmless the Provider against claims, damages, and costs arising from the Client's documents and content, and from the Client's use of the capsule."],
   ["Governing law", "This engagement is governed by the laws of the State of California. If any section is held unenforceable, the remaining sections stay in full effect."],
 ];
-function agreementText() {
+function pricingFor(tier) {
+  if (tier === 1) return "Tier 1 — source documents under 50 pages. The fee is $500: a 50% deposit ($250) is due before work begins; the balance ($250) is due on the Client's approval of the draft.";
+  if (tier === 2) return "Tier 2 — source documents over 50 pages. The fee is $1,000: a 50% deposit ($500) is due before work begins; the balance ($500) is due on the Client's approval of the draft.";
+  return AGREEMENT_CLAUSES[1][1];
+}
+function clausesFor(tier) {
+  return AGREEMENT_CLAUSES.map(([h, b], i) => (i === 1 ? [h, pricingFor(tier)] : [h, b]));
+}
+function agreementText(tier) {
   const lines = [AGREEMENT_TITLE, AGREEMENT_INTRO, ""];
-  AGREEMENT_CLAUSES.forEach(([h, b], i) => lines.push(`${i + 1}. ${h}. ${b}`));
+  clausesFor(tier).forEach(([h, b], i) => lines.push(`${i + 1}. ${h}. ${b}`));
   return lines.join("\n");
 }
 function formatPT(ms) {
@@ -616,9 +624,10 @@ async function sendConsentCopy(env, row) {
     `Consented by: ${row.email}`,
     `Date and time: ${stamp} (Pacific)`,
     `Incident: #${row.id}`,
+    ...(row.consent_tier ? [`Tier: ${row.consent_tier}`] : []),
     `Agreement version: ${AGREEMENT_VERSION}`,
   ];
-  const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText().split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
+  const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
   const text = [
     "You consented to the Temporary Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to.",
     "",
@@ -644,6 +653,8 @@ async function checkoutConsent(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
   if (body?.agree !== true) return json({ ok: false, message: "Consent not given." }, 400);
+  const tier = Number(body?.tier || 0);
+  if (tier !== 1 && tier !== 2) return json({ ok: false, message: "Select Tier 1 or Tier 2 first." }, 400);
   const db = requireDb(env);
   const codeHash = await sha256Hex(String(body?.code || ""));
   const row = await db.prepare("SELECT id, email, status, return_expires, consent_at FROM incidents WHERE return_hash = ?").bind(codeHash).first();
@@ -652,10 +663,10 @@ async function checkoutConsent(request, env) {
   const now = Date.now();
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ua = (request.headers.get("user-agent") || "").slice(0, 300);
-  await db.prepare("UPDATE incidents SET consent_at = ?, consent_ip = ?, consent_ua = ?, consent_version = ? WHERE id = ?").bind(now, ip, ua, AGREEMENT_VERSION, row.id).run();
+  await db.prepare("UPDATE incidents SET consent_at = ?, consent_ip = ?, consent_ua = ?, consent_version = ?, consent_tier = ? WHERE id = ?").bind(now, ip, ua, AGREEMENT_VERSION, tier, row.id).run();
   let emailed = false;
-  try { await sendConsentCopy(env, { id: row.id, email: row.email, consent_at: now }); emailed = true; } catch { emailed = false; }
-  return json({ ok: true, consent_at: now, emailed });
+  try { await sendConsentCopy(env, { id: row.id, email: row.email, consent_at: now, consent_tier: tier }); emailed = true; } catch { emailed = false; }
+  return json({ ok: true, consent_at: now, emailed, tier });
 }
 
 // ---- Checkout Step 3: deposit via Stripe Payment Link; a paid deposit opens a case ----
@@ -785,7 +796,9 @@ export default {
     }
     if (url.pathname === "/checkout/agreement") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-      return json({ title: AGREEMENT_TITLE, intro: AGREEMENT_INTRO, version: AGREEMENT_VERSION, clauses: AGREEMENT_CLAUSES.map(([h, b], i) => ({ n: i + 1, h, b })) });
+      const t = Number(url.searchParams.get("tier") || 0);
+      const tier = t === 1 || t === 2 ? t : null;
+      return json({ title: AGREEMENT_TITLE, intro: AGREEMENT_INTRO, version: AGREEMENT_VERSION, tier, clauses: clausesFor(tier).map(([h, b], i) => ({ n: i + 1, h, b })) });
     }
     if (url.pathname === "/checkout/consent") {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);

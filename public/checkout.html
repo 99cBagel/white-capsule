@@ -88,11 +88,17 @@
     <div>
       <div class="kicker">STEP 2</div>
       <div class="name">Sign the Engagement</div>
-      <div class="one">The Temporary Service Agreement — read it, then consent by click.</div>
+      <div class="one">Select your tier — the agreement shows its pricing — then consent by click.</div>
       <div class="recv" id="step2-recv">You receive — <b>a copy of the consented Temporary Service Agreement, by email</b></div>
     </div>
     <div class="detail" id="step2-detail" hidden>
-      <div id="agreement-box" style="font-size:13px; line-height:1.65; max-width:640px;">Loading the agreement…</div>
+      <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
+        <input type="radio" name="wtier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
+      </label>
+      <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
+        <input type="radio" name="wtier" value="2" style="margin-right:8px;">Tier 2 — source documents over 50 pages — <b>$1,000</b>
+      </label>
+      <div id="agreement-box" style="font-size:13px; line-height:1.65; max-width:640px; margin-top:14px;">Select your tier above — the agreement will show its pricing.</div>
       <label style="display:block; margin-top:18px; font-size:14.5px; cursor:pointer;">
         <input type="checkbox" id="consent-box" style="margin-right:8px;">I consent to the above agreement.
       </label>
@@ -110,16 +116,19 @@
     <div>
       <div class="kicker">STEP 3</div>
       <div class="name">Submit &amp; Deposit</div>
-      <div class="one">Source documents in. Fifty percent down.</div>
+      <div class="one">The 50% deposit for your tier, by card.</div>
       <div class="recv" id="step3-recv">You receive — <b>your Project Case ID · the draft delivery, for review</b></div>
     </div>
     <div class="detail" id="step3-detail" hidden>
-      <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
-        <input type="radio" name="tier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
-      </label>
-      <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
-        <input type="radio" name="tier" value="2" style="margin-right:8px;">Tier 2 — source documents over 50 pages — <b>$1,000</b>
-      </label>
+      <div class="msg" id="step3-summary" hidden></div>
+      <div id="step3-tierpick" hidden>
+        <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
+          <input type="radio" name="tier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
+        </label>
+        <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
+          <input type="radio" name="tier" value="2" style="margin-right:8px;">Tier 2 — source documents over 50 pages — <b>$1,000</b>
+        </label>
+      </div>
       <button class="action" id="deposit-btn" type="button" disabled>Make 50% Deposit now →</button>
       <div class="msg" id="deposit-note" hidden></div>
     </div>
@@ -228,8 +237,9 @@
   // marker, or ?c= in the URL). The code restores the Step 1 state.
   (function () {
     let resumed = false;
-    function showConfirmed(email, consented, consentAt, caseData) {
+    function showConfirmed(email, consented, consentAt, caseData, consentTier) {
       window.__wcCase = caseData;
+      if (consentTier) window.__wcTier = consentTier;
       resumed = true;
       window.__wcConsented = consented;
       window.__wcConsentAt = consentAt;
@@ -259,7 +269,7 @@
         if (res.ok && data.ok) {
           sessionStorage.setItem("wc-checkout-code", code);
           try { localStorage.removeItem("wc-checkout-return"); } catch (e) {}
-          showConfirmed(data.email, data.consented, data.consent_at, data.case);
+          showConfirmed(data.email, data.consented, data.consent_at, data.case, data.consent_tier);
         }
       } catch (e) {}
     }
@@ -292,13 +302,19 @@
     const box = document.getElementById("consent-box");
     const btn = document.getElementById("consent-btn");
     const msg = document.getElementById("consent-msg");
-    let agreementLoaded = false;
+    let selTier = null;
+    function gate() { btn.disabled = !(box.checked && selTier); }
+    document.querySelectorAll('input[name="wtier"]').forEach(function (r) {
+      r.addEventListener("change", function () {
+        selTier = Number(r.value);
+        loadAgreement(selTier);
+        gate();
+      });
+    });
 
-    async function loadAgreement() {
-      if (agreementLoaded) return;
-      agreementLoaded = true;
+    async function loadAgreement(tier) {
       try {
-        const res = await fetch("/checkout/agreement");
+        const res = await fetch("/checkout/agreement?tier=" + tier);
         const data = await res.json();
         const el = document.getElementById("agreement-box");
         let html = '<div style="font-size:14.5px; font-weight:500; margin-bottom:4px;">' + data.title + "</div>";
@@ -334,9 +350,8 @@
     window.__wcActivateStep2 = function () {
       if (window.__wcConsented) { showStep2Done(window.__wcConsentAt, null); return; }
       detail.hidden = false;
-      loadAgreement();
     };
-    box.addEventListener("change", function () { btn.disabled = !box.checked; });
+    box.addEventListener("change", gate);
     btn.addEventListener("click", async function () {
       const code = sessionStorage.getItem("wc-checkout-code");
       if (!code) { msg.hidden = false; msg.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
@@ -346,10 +361,10 @@
         const res = await fetch("/checkout/consent", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code, agree: true })
+          body: JSON.stringify({ code, agree: true, tier: selTier })
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok && data.ok) { showStep2Done(data.consent_at, data.emailed); }
+        if (res.ok && data.ok) { window.__wcTier = data.tier || selTier; showStep2Done(data.consent_at, data.emailed); }
         else { msg.textContent = data.message || "Something went wrong. Please try again."; btn.disabled = false; }
       } catch (e) {
         msg.textContent = "Could not reach the service. Please try again.";
@@ -394,6 +409,20 @@
       if (!window.__wcConsented) return;
       if (window.__wcCase) { showStep3Done(window.__wcCase); return; }
       detail.hidden = false;
+      const summary = document.getElementById("step3-summary");
+      const picker = document.getElementById("step3-tierpick");
+      if (window.__wcTier) {
+        tier = String(window.__wcTier);
+        const fee = FEES[tier];
+        if (picker) picker.hidden = true;
+        if (summary) {
+          summary.hidden = false;
+          summary.innerHTML = "Tier " + tier + " — deposit due now: <b>$" + (fee / 2).toFixed(2) + "</b> (50% of $" + fee.toFixed(2) + "). After payment you will receive an email confirmation with your Project Case ID and instructions to submit your documents.";
+        }
+        btn.disabled = false;
+      } else if (picker) {
+        picker.hidden = false;
+      }
     };
     btn.addEventListener("click", function () {
       const link = TIER_LINKS[tier];
