@@ -553,8 +553,15 @@ function formatPT(ms) {
   return `${get("month")} ${get("day")}, ${get("year")}, ${get("hour")}:${get("minute")}:${get("second")} ${get("dayPeriod")} ${get("timeZoneName")}`;
 }
 // Minimal dependency-free PDF writer: plain text pages, core Helvetica.
+function pdfSafe(s) {
+  return String(s)
+    .replace(/\u2014/g, "--").replace(/\u2013/g, "-")
+    .replace(/\u201C|\u201D/g, '"').replace(/\u2018|\u2019/g, "'")
+    .replace(/\u00B7/g, "|").replace(/\u2026/g, "...")
+    .replace(/[^\x20-\x7E\n]/g, "");
+}
 function pdfEscape(s) {
-  return s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  return pdfSafe(s).replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
 }
 function wrapText(text, width) {
   const out = [];
@@ -623,7 +630,6 @@ async function sendConsentCopy(env, row) {
   const stampLines = [
     `Consented by: ${row.email}`,
     `Date and time: ${stamp} (Pacific)`,
-    `Incident: #${row.id}`,
     ...(row.consent_tier ? [`Tier: ${row.consent_tier}`] : []),
     `Agreement version: ${AGREEMENT_VERSION}`,
   ];
@@ -644,7 +650,7 @@ async function sendConsentCopy(env, row) {
       to: [row.email],
       subject: "Your Temporary Service Agreement — consented copy (PDF)",
       text,
-      attachments: [{ filename: `service-agreement-incident-${row.id}.pdf`, content: base64Encode(pdf) }],
+      attachments: [{ filename: "service-agreement.pdf", content: base64Encode(pdf) }],
     }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
