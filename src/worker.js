@@ -511,6 +511,7 @@ async function checkoutResume(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
   const row = await findReturnIncident(env, String(body?.code || ""));
   if (!row) return json({ ok: false }, 401);
+  const db = requireDb(env);
   const caseRow = await db.prepare("SELECT case_id, tier, fee, deposit, status FROM cases WHERE incident_id = ? ORDER BY id DESC LIMIT 1").bind(row.id).first();
   return json({ ok: true, email: row.email, incident_id: row.id, consented: Boolean(row.consent_at), consent_at: row.consent_at || null, case: caseRow || null });
 }
