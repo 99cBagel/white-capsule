@@ -84,12 +84,24 @@
     <div>
       <div class="kicker">STEP 2</div>
       <div class="name">Sign the Engagement</div>
-      <div class="one">The Sales Engagement contract, signed in the browser.</div>
-      <div class="recv">You receive — <b>a copy of the signed Sales Engagement, by email</b></div>
+      <div class="one">The Sales Engagement — read it, then consent by click.</div>
+      <div class="recv" id="step2-recv">You receive — <b>a copy of the signed Sales Engagement, by email</b></div>
+    </div>
+    <div class="detail" id="step2-detail" hidden>
+      <div id="agreement-box" style="font-size:13px; line-height:1.65; max-width:640px;">Loading the agreement…</div>
+      <label style="display:block; margin-top:18px; font-size:14.5px; cursor:pointer;">
+        <input type="checkbox" id="consent-box" style="margin-right:8px;">I consent to the above agreement.
+      </label>
+      <button class="action" id="consent-btn" type="button" disabled>Continue →</button>
+      <div class="msg" id="consent-msg" hidden></div>
+    </div>
+    <div class="detail" id="step2-done" hidden>
+      <div class="msg">Consented — <span id="consent-when"></span></div>
+      <div class="msg" id="consent-copy-line" style="color:var(--mut);">Step 2 is complete. Continue to Step 3.</div>
     </div>
   </section>
 
-  <section class="band quiet">
+  <section class="band quiet" id="step3">
     <div class="num">3</div>
     <div>
       <div class="kicker">STEP 3</div>
@@ -205,8 +217,10 @@
   // marker, or ?c= in the URL). The code restores the Step 1 state.
   (function () {
     let resumed = false;
-    function showConfirmed(email) {
+    function showConfirmed(email, consented, consentAt) {
       resumed = true;
+      window.__wcConsented = consented;
+      window.__wcConsentAt = consentAt;
       document.getElementById("reg-area").hidden = true;
       document.getElementById("reg-done").hidden = false;
       document.getElementById("reg-done-email").textContent = email;
@@ -216,6 +230,7 @@
       const s2 = document.getElementById("step2");
       if (s1) s1.classList.remove("active");
       if (s2) { s2.classList.remove("quiet"); s2.classList.add("active"); }
+      if (window.__wcActivateStep2) window.__wcActivateStep2();
     }
     async function resumeWith(code) {
       if (!code || resumed) return;
@@ -229,7 +244,7 @@
         if (res.ok && data.ok) {
           sessionStorage.setItem("wc-checkout-code", code);
           try { localStorage.removeItem("wc-checkout-return"); } catch (e) {}
-          showConfirmed(data.email);
+          showConfirmed(data.email, data.consented, data.consent_at);
         }
       } catch (e) {}
     }
@@ -251,6 +266,80 @@
         if (ev.data && ev.data.type === "confirmed") resumeWith(ev.data.code);
       };
     }
+  })();
+</script>
+
+<script>
+  // Step 2: click-consent to the Sales Engagement.
+  (function () {
+    const detail = document.getElementById("step2-detail");
+    const doneBox = document.getElementById("step2-done");
+    const box = document.getElementById("consent-box");
+    const btn = document.getElementById("consent-btn");
+    const msg = document.getElementById("consent-msg");
+    let agreementLoaded = false;
+
+    async function loadAgreement() {
+      if (agreementLoaded) return;
+      agreementLoaded = true;
+      try {
+        const res = await fetch("/checkout/agreement");
+        const data = await res.json();
+        const el = document.getElementById("agreement-box");
+        let html = '<div style="font-size:14.5px; font-weight:500; margin-bottom:4px;">' + data.title + "</div>";
+        html += '<div style="color:var(--mut); margin-bottom:10px;">' + data.intro + "</div>";
+        html += data.clauses.map(function (c) {
+          return '<p style="margin:0 0 8px;"><b style="font-weight:500;">' + c.n + ". " + c.h + ".</b> " + c.b + "</p>";
+        }).join("");
+        html += '<div style="color:var(--mut);">Version ' + data.version + "</div>";
+        el.innerHTML = html;
+      } catch (e) {
+        document.getElementById("agreement-box").textContent = "Could not load the agreement. Please reload the page.";
+      }
+    }
+    function fmtWhen(ts) {
+      try { return new Date(ts).toLocaleString("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }); }
+      catch (e) { return new Date(ts).toLocaleString(); }
+    }
+    function showStep2Done(ts, emailed) {
+      detail.hidden = true;
+      doneBox.hidden = false;
+      document.getElementById("consent-when").textContent = fmtWhen(ts);
+      const recv = document.getElementById("step2-recv");
+      if (recv) recv.hidden = true;
+      const line = document.getElementById("consent-copy-line");
+      if (emailed === true) line.textContent = "Step 2 is complete. A copy has been emailed to you. Continue to Step 3.";
+      else if (emailed === false) line.textContent = "Step 2 is complete. Your consent is recorded. Continue to Step 3.";
+      const s2 = document.getElementById("step2");
+      const s3 = document.getElementById("step3");
+      if (s2) s2.classList.remove("active");
+      if (s3) { s3.classList.remove("quiet"); s3.classList.add("active"); }
+    }
+    window.__wcActivateStep2 = function () {
+      if (window.__wcConsented) { showStep2Done(window.__wcConsentAt, null); return; }
+      detail.hidden = false;
+      loadAgreement();
+    };
+    box.addEventListener("change", function () { btn.disabled = !box.checked; });
+    btn.addEventListener("click", async function () {
+      const code = sessionStorage.getItem("wc-checkout-code");
+      if (!code) { msg.hidden = false; msg.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
+      btn.disabled = true;
+      msg.hidden = false; msg.textContent = "Recording your consent…";
+      try {
+        const res = await fetch("/checkout/consent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code, agree: true })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) { showStep2Done(data.consent_at, data.emailed); }
+        else { msg.textContent = data.message || "Something went wrong. Please try again."; btn.disabled = false; }
+      } catch (e) {
+        msg.textContent = "Could not reach the service. Please try again.";
+        btn.disabled = false;
+      }
+    });
   })();
 </script>
 </body>

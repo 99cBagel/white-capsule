@@ -521,7 +521,7 @@ async function findReturnIncident(env, code) {
   if (!code) return null;
   const db = requireDb(env);
   const codeHash = await sha256Hex(code);
-  const row = await db.prepare("SELECT id, email, status, return_expires FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return null;
   return row;
 }
@@ -545,7 +545,73 @@ async function checkoutResume(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
   const row = await findReturnIncident(env, String(body?.code || ""));
   if (!row) return json({ ok: false }, 401);
-  return json({ ok: true, email: row.email, incident_id: row.id });
+  return json({ ok: true, email: row.email, incident_id: row.id, consented: Boolean(row.consent_at), consent_at: row.consent_at || null });
+}
+
+// ---- Checkout Step 2: the Sales Engagement + click-consent ----
+const AGREEMENT_VERSION = "v1-2026-12-02";
+const AGREEMENT_TITLE = "Sales Engagement — White Capsule Service";
+const AGREEMENT_INTRO = "Between the Provider (White Capsule Service) and the Client (the account holder identified by the account email).";
+const AGREEMENT_CLAUSES = [
+  ["Services", "The service provider (\"Provider\") converts the Client's documents into a White Capsule (\"Capsule\"): the documents' content, structured as agent-ready knowledge and served to AI agents at the project's own address in the format cap_<project>.keeg.uk."],
+  ["Input and scope", "The Client provides the source documents in the accepted formats (PDF, Word, Markdown, images). The Capsule's content is built from those documents only. The Provider may decline material in unsupported formats, or material the Client has no right to submit."],
+  ["Fees and payment", "The fee follows the published tiers (under 20 pages $500; 20–50 pages $1,000; above 50 pages by agreement). A 50% deposit is due before conversion begins; the balance is due on the Client's approval of the draft. Prices exclude taxes and duties, which are the Client's responsibility where applicable."],
+  ["Accuracy", "The Capsule is reasonably accurate per the documents the Client provides. The Provider is not responsible for errors or omissions in the Client's source documents, nor for any engineering or business outcome reached using the Capsule. Values the documents do not establish are not invented."],
+  ["Deliverable and access", "The deliverable is the Capsule at its project address. Access is agent-mediated and anonymous by design: read-only, no registration, no logging, no visit records retained."],
+  ["Project property", "The Client's documents, and the Capsule content derived from them, belong to the Client. The White Capsule platform — software, tools, and know-how — remains the property of the Provider. The Client may not copy, modify, decompile, or reverse-engineer the platform."],
+  ["Confidentiality; Client's proprietary information", "All documents and information the Client provides are the Client's proprietary and confidential information. The Provider holds them in confidence: the Provider does not disclose them to any third party, does not use them for any purpose other than providing the service under this engagement, and does not use them to train models. The Provider retains them only as needed to build and operate the Capsule. This clause survives the end of the engagement."],
+  ["Service warranty", "The Provider warrants: (a) support 5 × 8 (five days a week, business hours) with a 12-hour response window; (b) the service contains no intentional malware by the Provider; (c) the service, as provided, does not infringe any third-party rights; (d) the Provider is a US Citizen. Except as stated in this clause, the service is provided \"as is,\" without other warranties, express or implied."],
+  ["Limitation of liability", "To the fullest extent permitted by law: (a) the Provider's total liability arising out of or relating to this engagement shall not exceed the fees the Client has paid for the Capsule concerned; (b) in no event is the Provider liable for indirect, incidental, special, or consequential damages, including lost profits, lost revenue, loss of data, or business interruption, even if advised of the possibility of such damages; (c) the Provider is not liable for any decision, action, or outcome taken in reliance on the Capsule's content — the Capsule is an informational tool, and the Client is responsible for verifying its content before use; (d) the Client's sole remedy for dissatisfaction with a Capsule is correction of its content or, at the Provider's option, a refund of the fees paid for that Capsule. Nothing in this clause limits liability that cannot be limited under applicable law."],
+  ["Indemnity", "The Client shall indemnify and hold harmless the Provider against claims, damages, and costs arising from the Client's documents and content, and from the Client's use of the Capsule."],
+  ["Order of terms", "These terms are the Sales Engagement for the related order. Any conflicting term in a Client purchase order or other Client document is rejected and does not apply."],
+  ["General", "This engagement is governed by the laws of the State of California. If any clause is held unenforceable, the remaining clauses stay in full effect. Failure to enforce a clause is not a waiver of it."],
+];
+function agreementText() {
+  const lines = [AGREEMENT_TITLE, AGREEMENT_INTRO, ""];
+  AGREEMENT_CLAUSES.forEach(([h, b], i) => lines.push(`${i + 1}. ${h}. ${b}`));
+  return lines.join("\n");
+}
+function formatPT(ms) {
+  return new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }).format(new Date(ms));
+}
+async function sendConsentCopy(env, row) {
+  const text = [
+    "You consented to the Sales Engagement below. This email is your copy.",
+    "",
+    `Consented by: ${row.email}`,
+    `When: ${formatPT(row.consent_at)} (Pacific)`,
+    `Incident: #${row.id}`,
+    `Agreement version: ${AGREEMENT_VERSION}`,
+    "",
+    "—",
+    agreementText(),
+    "",
+    "White Capsule Service",
+    "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+  ].join("\n");
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: "Your Sales Engagement — consented copy", text }),
+  });
+  if (!res.ok) throw new Error(`Resend ${res.status}`);
+}
+async function checkoutConsent(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false }, 400); }
+  if (body?.agree !== true) return json({ ok: false, message: "Consent not given." }, 400);
+  const db = requireDb(env);
+  const codeHash = await sha256Hex(String(body?.code || ""));
+  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return json({ ok: false }, 401);
+  if (row.consent_at) return json({ ok: true, already: true, consent_at: row.consent_at, emailed: false });
+  const now = Date.now();
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  const ua = (request.headers.get("user-agent") || "").slice(0, 300);
+  await db.prepare("UPDATE incidents SET consent_at = ?, consent_ip = ?, consent_ua = ?, consent_version = ? WHERE id = ?").bind(now, ip, ua, AGREEMENT_VERSION, row.id).run();
+  let emailed = false;
+  try { await sendConsentCopy(env, { id: row.id, email: row.email, consent_at: now }); emailed = true; } catch { emailed = false; }
+  return json({ ok: true, consent_at: now, emailed });
 }
 
 export default {
@@ -600,6 +666,15 @@ export default {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
       try { return await checkoutResume(request, env); }
       catch (error) { return json({ ok: false, message: `Resume failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/checkout/agreement") {
+      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+      return json({ title: AGREEMENT_TITLE, intro: AGREEMENT_INTRO, version: AGREEMENT_VERSION, clauses: AGREEMENT_CLAUSES.map(([h, b], i) => ({ n: i + 1, h, b })) });
+    }
+    if (url.pathname === "/checkout/consent") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutConsent(request, env); }
+      catch (error) { return json({ ok: false, message: `Consent failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/mcp") {
       if (request.method === "GET") {
