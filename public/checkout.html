@@ -64,16 +64,22 @@
       <div class="one">Email registration, confirmed by email. This address is your delivery and service address — everything is sent here.</div>
     </div>
     <div class="detail">
+      <div id="reg-area">
       <form id="reg-form" novalidate>
         <input class="field" id="reg-email" type="email" autocomplete="email" placeholder="Email address" required>
         <button class="action" id="reg-btn" type="submit">Register →</button>
       </form>
       <div class="msg" id="reg-msg" hidden></div>
+      </div>
+      <div id="reg-done" hidden>
+        <div class="msg">Confirmed — <b id="reg-done-email"></b></div>
+        <div class="msg" style="color:var(--mut);">Step 1 is complete. Continue to Step 2.</div>
+      </div>
       <div class="recv">You receive — <b>a confirmed account; your contract copy, draft delivery, and service messages all arrive at this email</b></div>
     </div>
   </section>
 
-  <section class="band quiet">
+  <section class="band quiet" id="step2">
     <div class="num">2</div>
     <div>
       <div class="kicker">STEP 2</div>
@@ -190,6 +196,59 @@
       }
     });
     evaluate();
+  })();
+</script>
+
+<script>
+  // Return flow: after the email link confirms the account, the return
+  // page hands this tab a one-time code (BroadcastChannel, localStorage
+  // marker, or ?c= in the URL). The code restores the Step 1 state.
+  (function () {
+    let resumed = false;
+    function showConfirmed(email) {
+      resumed = true;
+      document.getElementById("reg-area").hidden = true;
+      document.getElementById("reg-done").hidden = false;
+      document.getElementById("reg-done-email").textContent = email;
+      const s1 = document.getElementById("step1");
+      const s2 = document.getElementById("step2");
+      if (s1) s1.classList.remove("active");
+      if (s2) { s2.classList.remove("quiet"); s2.classList.add("active"); }
+    }
+    async function resumeWith(code) {
+      if (!code || resumed) return;
+      try {
+        const res = await fetch("/checkout/resume", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          sessionStorage.setItem("wc-checkout-code", code);
+          try { localStorage.removeItem("wc-checkout-return"); } catch (e) {}
+          showConfirmed(data.email);
+        }
+      } catch (e) {}
+    }
+    const urlCode = new URLSearchParams(location.search).get("c");
+    let markerCode = null;
+    try {
+      const m = JSON.parse(localStorage.getItem("wc-checkout-return") || "null");
+      if (m && m.code && (Date.now() - m.ts < 60 * 60 * 1000)) markerCode = m.code;
+    } catch (e) {}
+    resumeWith(urlCode || markerCode || sessionStorage.getItem("wc-checkout-code"));
+    window.addEventListener("storage", function (e) {
+      if (e.key === "wc-checkout-return" && e.newValue) {
+        try { resumeWith(JSON.parse(e.newValue).code); } catch (err) {}
+      }
+    });
+    if ("BroadcastChannel" in window) {
+      const flow = new BroadcastChannel("wc-checkout-flow");
+      flow.onmessage = function (ev) {
+        if (ev.data && ev.data.type === "confirmed") resumeWith(ev.data.code);
+      };
+    }
   })();
 </script>
 </body>

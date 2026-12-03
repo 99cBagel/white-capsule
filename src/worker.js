@@ -422,7 +422,7 @@ function randomToken() {
   crypto.getRandomValues(bytes);
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-function checkoutPage(title, inner) {
+function checkoutPage(title, inner, script = "") {
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -443,6 +443,7 @@ function checkoutPage(title, inner) {
   <div class="mark">WHITE CAPSULE SERVICE</div>
   ${inner}
 </main>
+${script}
 </body>
 </html>`;
   return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "strict-transport-security": HSTS } });
@@ -501,11 +502,50 @@ async function checkoutConfirm(url, env) {
   const tokenHash = await sha256Hex(token);
   const row = await db.prepare("SELECT id, email, status, token_expires FROM incidents WHERE token_hash = ?").bind(tokenHash).first();
   if (!row || !row.token_expires || row.token_expires < Date.now()) return fail();
-  const confirmedPage = `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. This address is your delivery and service address — your contract copy, your draft delivery, and all service messages will arrive here. Step 2 — signing the Sales Engagement — comes next.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`;
-  if (row.status === "confirmed") return checkoutPage("Account confirmed", confirmedPage);
-  if (row.status !== "pending") return fail();
-  await db.prepare("UPDATE incidents SET status = 'confirmed', confirmed_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
-  return checkoutPage("Account confirmed", confirmedPage);
+  if (row.status !== "confirmed" && row.status !== "pending") return fail();
+  if (row.status === "pending") {
+    await db.prepare("UPDATE incidents SET status = 'confirmed', confirmed_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+  }
+  // Send the browser back to the checkout page with a return code
+  // (1 hour): the waiting checkout tab picks the confirmation up live,
+  // and the code restores the Step 1 state on any browser.
+  const code = randomToken();
+  const codeHash = await sha256Hex(code);
+  await db.prepare("UPDATE incidents SET return_hash = ?, return_expires = ? WHERE id = ?").bind(codeHash, Date.now() + RETURN_TTL_MS, row.id).run();
+  return new Response(null, { status: 302, headers: { location: `/checkout/return?code=${code}`, "cache-control": "no-store", "strict-transport-security": HSTS } });
+}
+
+const RETURN_TTL_MS = 60 * 60 * 1000;
+
+async function findReturnIncident(env, code) {
+  if (!code) return null;
+  const db = requireDb(env);
+  const codeHash = await sha256Hex(code);
+  const row = await db.prepare("SELECT id, email, status, return_expires FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return null;
+  return row;
+}
+async function checkoutReturn(url, env) {
+  const code = url.searchParams.get("code") || "";
+  const row = await findReturnIncident(env, code);
+  if (!row) {
+    return checkoutPage("Link invalid", `<h1>This link is invalid or has expired.</h1><p>Return links are valid for 1 hour. Your account confirmation itself does not expire — register again to receive a new link.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`);
+  }
+  const script = `<script>
+  try {
+    localStorage.setItem("wc-checkout-return", JSON.stringify({ code: "${code}", ts: Date.now() }));
+    var bc = ("BroadcastChannel" in window) ? new BroadcastChannel("wc-checkout-flow") : null;
+    if (bc) bc.postMessage({ type: "confirmed", code: "${code}" });
+  } catch (e) {}
+</` + `script>`;
+  return checkoutPage("Account confirmed", `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. Return to your checkout tab to continue to Step 2 — you can close this tab.</p><a class="action" href="/checkout?c=${code}">Continue at checkout \u2192</a>`, script);
+}
+async function checkoutResume(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false }, 400); }
+  const row = await findReturnIncident(env, String(body?.code || ""));
+  if (!row) return json({ ok: false }, 401);
+  return json({ ok: true, email: row.email, incident_id: row.id });
 }
 
 export default {
@@ -550,6 +590,16 @@ export default {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       try { return await checkoutConfirm(url, env); }
       catch (error) { return json({ error: `Confirmation failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/checkout/return") {
+      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutReturn(url, env); }
+      catch (error) { return json({ error: `Return failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/checkout/resume") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutResume(request, env); }
+      catch (error) { return json({ ok: false, message: `Resume failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/mcp") {
       if (request.method === "GET") {
