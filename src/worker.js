@@ -436,6 +436,7 @@ async function sendCodeEmail(env, email, code) {
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+    "Simon - 619-837-5544",
   ].join("\n");
   const html = `<div style="font-family: system-ui, -apple-system, Arial, sans-serif; color:#1a1a1a; font-weight:300; line-height:1.6;">
 <p>Welcome to White Capsule Service.</p>
@@ -443,7 +444,7 @@ async function sendCodeEmail(env, email, code) {
 <p style="font-size:32px; font-weight:600; letter-spacing:.35em; margin:10px 0;">${code}</p>
 <p>Enter it on the checkout page to open your account. The code expires in 15 minutes. There is no link to click.</p>
 <p style="color:#6f6c66; font-size:13px;">This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.<br>If you did not request this, ignore this email.</p>
-<p style="color:#6f6c66; font-size:13px;">White Capsule Service — Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes</p>
+<p style="color:#6f6c66; font-size:13px;">White Capsule Service — Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes<br />Simon - 619-837-5544</p>
 </div>`;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -641,6 +642,7 @@ async function sendConsentCopy(env, row) {
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+    "Simon - 619-837-5544",
   ].join("\n");
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -702,6 +704,7 @@ async function sendCaseEmail(env, row) {
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+    "Simon - 619-837-5544",
   ].join("\n");
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
