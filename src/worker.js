@@ -545,17 +545,18 @@ async function checkoutResume(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
   const row = await findReturnIncident(env, String(body?.code || ""));
   if (!row) return json({ ok: false }, 401);
-  return json({ ok: true, email: row.email, incident_id: row.id, consented: Boolean(row.consent_at), consent_at: row.consent_at || null });
+  const caseRow = await db.prepare("SELECT case_id, tier, fee, deposit, status FROM cases WHERE incident_id = ? ORDER BY id DESC LIMIT 1").bind(row.id).first();
+  return json({ ok: true, email: row.email, incident_id: row.id, consented: Boolean(row.consent_at), consent_at: row.consent_at || null, case: caseRow || null });
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
-const AGREEMENT_VERSION = "v1-2026-12-02";
+const AGREEMENT_VERSION = "v2-2026-12-02";
 const AGREEMENT_TITLE = "Sales Engagement — White Capsule Service";
 const AGREEMENT_INTRO = "Between the Provider (White Capsule Service) and the Client (the account holder identified by the account email).";
 const AGREEMENT_CLAUSES = [
   ["Services", "The service provider (\"Provider\") converts the Client's documents into a White Capsule (\"Capsule\"): the documents' content, structured as agent-ready knowledge and served to AI agents at the project's own address in the format cap_<project>.keeg.uk."],
   ["Input and scope", "The Client provides the source documents in the accepted formats (PDF, Word, Markdown, images). The Capsule's content is built from those documents only. The Provider may decline material in unsupported formats, or material the Client has no right to submit."],
-  ["Fees and payment", "The fee is set by the pages of the source documents the Client provides, counted in total across the documents for one Capsule: under 20 pages, $500; 20 to 50 pages, $1,000; above 50 pages, by agreement. A 50% deposit is due before conversion begins; the balance is due on the Client's approval of the draft. Prices exclude taxes and duties, which are the Client's responsibility where applicable."],
+  ["Fees and payment", "The fee is set by the pages of the source documents the Client provides, counted in total across the documents for one Capsule: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before conversion begins; the balance is due on the Client's approval of the draft. Prices exclude taxes and duties, which are the Client's responsibility where applicable."],
   ["Accuracy", "The Capsule is reasonably accurate per the documents the Client provides. The Provider is not responsible for errors or omissions in the Client's source documents, nor for any engineering or business outcome reached using the Capsule. Values the documents do not establish are not invented."],
   ["Deliverable and access", "The deliverable is the Capsule at its project address. Access is agent-mediated and anonymous by design: read-only, no registration, no logging, no visit records retained."],
   ["Project property", "The Client's documents, and the Capsule content derived from them, belong to the Client. The White Capsule platform — software, tools, and know-how — remains the property of the Provider. The Client may not copy, modify, decompile, or reverse-engineer the platform."],
@@ -695,6 +696,78 @@ async function checkoutConsent(request, env) {
   return json({ ok: true, consent_at: now, emailed });
 }
 
+// ---- Checkout Step 3: deposit via Stripe Payment Link; a paid deposit opens a case ----
+function mintCaseId(email, paidAtMs) {
+  const [local, domainRaw] = String(email).toLowerCase().split("@");
+  const initials = (local || "").split(".").map((s) => (s.replace(/[^a-z0-9]/g, "")[0] || "")).join("");
+  const domName = (domainRaw || "").split(".")[0].replace(/[^a-z0-9]/g, "");
+  const domShort = domName === "gmail" ? "gm" : domName.slice(0, 2);
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(paidAtMs));
+  const get = (t) => (parts.find((x) => x.type === t) || {}).value || "00";
+  return `${initials}${domShort}${get("hour")}${get("minute")}`;
+}
+async function sendCaseEmail(env, row) {
+  const text = [
+    "Your 50% deposit is received. Your White Capsule project is now a case.",
+    "",
+    `Project Case ID: ${row.case_id}`,
+    `Tier: ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${row.fee - row.deposit}.00 due on your approval of the draft`,
+    `Your capsule will be delivered at: cap_${row.case_id}.keeg.uk`,
+    "",
+    "Next step — send your source documents: reply to this email with the documents attached (PDF, Word, Markdown, or images). The draft delivery will come to this email address.",
+    "",
+    "White Capsule Service",
+    "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+  ].join("\n");
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Your White Capsule project — Case ${row.case_id}`, text }),
+  });
+  if (!res.ok) throw new Error(`Resend ${res.status}`);
+}
+function depositPage(title, lines, backCode) {
+  const back = backCode ? `<p style="margin-top:22px;"><a href="/checkout?c=${backCode}" style="color:#111;">Back to checkout →</a></p>` : "";
+  return new Response(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} — White Capsule Service</title></head>
+<body style="margin:0; font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif; color:#111; background:#fff;">
+<main style="max-width:560px; margin:0 auto; padding:64px 24px;">
+<div style="font-size:12px; letter-spacing:.14em; color:#6b6b6b;">WHITE CAPSULE SERVICE</div>
+<h1 style="font-weight:300; font-size:34px; margin:14px 0 10px;">${title}</h1>
+${lines.map((l) => `<p style="font-size:15.5px; line-height:1.55; color:#333;">${l}</p>`).join("")}
+${back}
+</main></body></html>`, { headers: { "content-type": "text/html; charset=utf-8" } });
+}
+async function checkoutDepositReturn(request, env) {
+  const url = new URL(request.url);
+  const sessionId = url.searchParams.get("session_id") || "";
+  if (!env.STRIPE_SECRET_KEY) return depositPage("Payments are not configured yet.", ["Please contact White Capsule Service."], null);
+  const sres = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, { headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}` } });
+  if (!sres.ok) return depositPage("We could not verify that payment.", ["Please contact White Capsule Service with your Stripe receipt."], null);
+  const sess = await sres.json();
+  const ref = String(sess.client_reference_id || "");
+  const db = requireDb(env);
+  const refHash = await sha256Hex(ref);
+  const incident = await db.prepare("SELECT id, email FROM incidents WHERE return_hash = ?").bind(refHash).first();
+  if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
+  if (sess.payment_status !== "paid") return depositPage("That payment is not complete.", ["No case has been opened. You can return to the checkout and try again."], ref);
+  const existing = await db.prepare("SELECT case_id FROM cases WHERE stripe_session = ?").bind(sessionId).first();
+  if (existing) return depositPage("Deposit received.", [`Your Project Case ID is <b>${existing.case_id}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>cap_${existing.case_id}.keeg.uk</b>.`], ref);
+  const amount = Number(sess.amount_total || 0);
+  const tier = amount === 25000 ? 1 : amount === 50000 ? 2 : 0;
+  if (!tier) return depositPage("That payment amount does not match a tier.", ["No case has been opened. Please contact White Capsule Service."], ref);
+  const fee = tier === 1 ? 500 : 1000;
+  const deposit = fee / 2;
+  const now = Date.now();
+  let caseId = mintCaseId(incident.email, now);
+  const clash = await db.prepare("SELECT id FROM cases WHERE case_id = ?").bind(caseId).first();
+  if (clash) caseId = `${caseId}${incident.id}`;
+  await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now).run();
+  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit }); } catch { /* the case stands; the ID is on this page */ }
+  return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>cap_${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -756,6 +829,11 @@ export default {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
       try { return await checkoutConsent(request, env); }
       catch (error) { return json({ ok: false, message: `Consent failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/checkout/deposit-return") {
+      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutDepositReturn(request, env); }
+      catch (error) { return depositPage("Something went wrong.", [`${error?.message || String(error)}`], null); }
     }
     if (url.pathname === "/mcp") {
       if (request.method === "GET") {

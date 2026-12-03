@@ -107,11 +107,25 @@
       <div class="kicker">STEP 3</div>
       <div class="name">Submit &amp; Deposit</div>
       <div class="one">Source documents in. Fifty percent down.</div>
-      <div class="recv">You receive — <b>your Project ID · the draft delivery, for review</b></div>
+      <div class="recv" id="step3-recv">You receive — <b>your Project Case ID · the draft delivery, for review</b></div>
+    </div>
+    <div class="detail" id="step3-detail" hidden>
+      <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
+        <input type="radio" name="tier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
+      </label>
+      <label style="display:block; font-size:14.5px; padding:7px 0; cursor:pointer;">
+        <input type="radio" name="tier" value="2" style="margin-right:8px;">Tier 2 — source documents over 50 pages — <b>$1,000</b>
+      </label>
+      <button class="action" id="deposit-btn" type="button" disabled>Make 50% Deposit now →</button>
+      <div class="msg" id="deposit-note" hidden></div>
+    </div>
+    <div class="detail" id="step3-done" hidden>
+      <div class="msg">Deposit received — Project Case ID <b id="case-id"></b></div>
+      <div class="msg" style="color:var(--mut);">Your Case ID has been emailed to you. Your capsule will be delivered at <b id="case-url"></b>.</div>
     </div>
   </section>
 
-  <section class="band quiet">
+  <section class="band quiet" id="step4">
     <div class="num">4</div>
     <div>
       <div class="kicker">STEP 4</div>
@@ -217,10 +231,12 @@
   // marker, or ?c= in the URL). The code restores the Step 1 state.
   (function () {
     let resumed = false;
-    function showConfirmed(email, consented, consentAt) {
+    function showConfirmed(email, consented, consentAt, caseData) {
+      window.__wcCase = caseData;
       resumed = true;
       window.__wcConsented = consented;
       window.__wcConsentAt = consentAt;
+      window.__wcEmail = email;
       document.getElementById("reg-area").hidden = true;
       document.getElementById("reg-done").hidden = false;
       document.getElementById("reg-done-email").textContent = email;
@@ -231,6 +247,7 @@
       if (s1) s1.classList.remove("active");
       if (s2) { s2.classList.remove("quiet"); s2.classList.add("active"); }
       if (window.__wcActivateStep2) window.__wcActivateStep2();
+      if (window.__wcActivateStep3) window.__wcActivateStep3();
     }
     async function resumeWith(code) {
       if (!code || resumed) return;
@@ -244,7 +261,7 @@
         if (res.ok && data.ok) {
           sessionStorage.setItem("wc-checkout-code", code);
           try { localStorage.removeItem("wc-checkout-return"); } catch (e) {}
-          showConfirmed(data.email, data.consented, data.consent_at);
+          showConfirmed(data.email, data.consented, data.consent_at, data.case);
         }
       } catch (e) {}
     }
@@ -314,6 +331,7 @@
       const s3 = document.getElementById("step3");
       if (s2) s2.classList.remove("active");
       if (s3) { s3.classList.remove("quiet"); s3.classList.add("active"); }
+      if (window.__wcActivateStep3) window.__wcActivateStep3();
     }
     window.__wcActivateStep2 = function () {
       if (window.__wcConsented) { showStep2Done(window.__wcConsentAt, null); return; }
@@ -339,6 +357,53 @@
         msg.textContent = "Could not reach the service. Please try again.";
         btn.disabled = false;
       }
+    });
+  })();
+</script>
+
+<script>
+  // Step 3: tier pick + Stripe deposit (Payment Links, prefilled). FILL IN the two links.
+  (function () {
+    const TIER_LINKS = { "1": "https://buy.stripe.com/test_cNi3cu1NydP26cv4jic7u00", "2": "https://buy.stripe.com/test_7sYaEW2RCdP2gR98zyc7u01" };
+    const FEES = { "1": 500, "2": 1000 };
+    const detail = document.getElementById("step3-detail");
+    const doneBox = document.getElementById("step3-done");
+    const btn = document.getElementById("deposit-btn");
+    const note = document.getElementById("deposit-note");
+    let tier = null;
+    document.querySelectorAll('input[name="tier"]').forEach(function (r) {
+      r.addEventListener("change", function () {
+        tier = r.value;
+        const fee = FEES[tier];
+        note.hidden = false;
+        note.innerHTML = "Deposit due now: <b>$" + (fee / 2).toFixed(2) + "</b> (50% of $" + fee.toFixed(2) + ") — paid on Stripe, prefilled with your account email.";
+        btn.disabled = false;
+      });
+    });
+    function showStep3Done(c) {
+      detail.hidden = true;
+      doneBox.hidden = false;
+      document.getElementById("case-id").textContent = c.case_id;
+      document.getElementById("case-url").textContent = "cap_" + c.case_id + ".keeg.uk";
+      const recv = document.getElementById("step3-recv");
+      if (recv) recv.hidden = true;
+      const s3 = document.getElementById("step3");
+      const s4 = document.getElementById("step4");
+      if (s3) s3.classList.remove("active");
+      if (s4) { s4.classList.remove("quiet"); s4.classList.add("active"); }
+    }
+    window.__wcActivateStep3 = function () {
+      if (!window.__wcConsented) return;
+      if (window.__wcCase) { showStep3Done(window.__wcCase); return; }
+      detail.hidden = false;
+    };
+    btn.addEventListener("click", function () {
+      const link = TIER_LINKS[tier];
+      const code = sessionStorage.getItem("wc-checkout-code");
+      const email = window.__wcEmail || "";
+      if (!link) { note.hidden = false; note.textContent = "Payment links are being set up. Please check back shortly."; return; }
+      if (!code) { note.hidden = false; note.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
+      window.location.href = link + "?prefilled_email=" + encodeURIComponent(email) + "&client_reference_id=" + encodeURIComponent(code);
     });
   })();
 </script>
