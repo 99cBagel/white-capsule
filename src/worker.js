@@ -409,6 +409,106 @@ async function handleCapsules(pathname, env) {
   return json({ error: "Not found" }, 404);
 }
 
+// ---- Checkout Step 1: account registration (email confirmation) ----
+const CHECKOUT_FROM = "White Capsule Service <accounts@keeg.uk>";
+const CONFIRM_TTL_MS = 24 * 60 * 60 * 1000;
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function randomToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function checkoutPage(title, inner) {
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} — White Capsule Service</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; background:#fdfcf9; color:#1a1a1a; margin:0; font-weight:300; }
+  main { max-width: 640px; margin: 0 auto; padding: 56px 22px 72px; }
+  .mark { font-size: 13px; letter-spacing:.22em; font-weight:600; }
+  h1 { font-size: 24px; font-weight: 400; margin: 30px 0 10px; }
+  p { font-size: 15px; line-height: 1.6; color:#44413c; }
+  a.action { display:inline-block; margin-top: 18px; font-size: 14px; letter-spacing:.06em; color:#1a1a1a; text-decoration:none; border-bottom:1px solid #1a1a1a; padding-bottom:2px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark">WHITE CAPSULE SERVICE</div>
+  ${inner}
+</main>
+</body>
+</html>`;
+  return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "strict-transport-security": HSTS } });
+}
+async function sendConfirmEmail(env, email, link) {
+  const text = [
+    "Welcome to White Capsule Service.",
+    "",
+    "Confirm this email address to open your account. This address becomes your delivery and service address: your signed contract copy, your draft delivery, and all service messages will be sent here.",
+    link,
+    "",
+    "The link is valid for 24 hours and can be used once.",
+    "If you did not request this, ignore this email.",
+    "",
+    "White Capsule Service",
+    "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+  ].join("\n");
+  const html = `<div style="font-family: system-ui, -apple-system, Arial, sans-serif; color:#1a1a1a; font-weight:300; line-height:1.6;">
+<p>Welcome to White Capsule Service.</p>
+<p>Confirm this email address to open your account. This address becomes your delivery and service address: your signed contract copy, your draft delivery, and all service messages will be sent here.</p>
+<p><a href="${link}" style="color:#1a1a1a;">Confirm my account \u2192</a></p>
+<p style="color:#6f6c66; font-size:13px;">The link is valid for 24 hours and can be used once.<br>If you did not request this, ignore this email.</p>
+<p style="color:#6f6c66; font-size:13px;">White Capsule Service — Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes</p>
+</div>`;
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [email], subject: "Confirm your White Capsule account", text, html }),
+  });
+  if (!res.ok) throw new Error(`Resend ${res.status}`);
+}
+async function checkoutRegister(request, env) {
+  if (!env.RESEND_API_KEY) return json({ ok: false, message: "Registration is not available yet." }, 503);
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, message: "Invalid request." }, 400); }
+  const email = String(body?.email || "").trim().toLowerCase();
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ ok: false, message: "Enter a valid email address." }, 400);
+  const db = requireDb(env);
+  const now = Date.now();
+  const existing = await db.prepare("SELECT email, status FROM accounts WHERE email = ?").bind(email).first();
+  if (existing && existing.status === "confirmed") return json({ ok: true, error: "already_confirmed" });
+  const token = randomToken();
+  const tokenHash = await sha256Hex(token);
+  const expires = now + CONFIRM_TTL_MS;
+  if (existing) {
+    await db.prepare("UPDATE accounts SET token_hash = ?, token_expires = ? WHERE email = ?").bind(tokenHash, expires, email).run();
+  } else {
+    await db.prepare("INSERT INTO accounts (email, status, token_hash, token_expires, created_at) VALUES (?, 'pending', ?, ?, ?)").bind(email, tokenHash, expires, now).run();
+  }
+  const link = `https://cap.keeg.uk/checkout/confirm?token=${token}`;
+  try { await sendConfirmEmail(env, email, link); }
+  catch { return json({ ok: false, message: "Could not send the confirmation email. Please try again." }, 502); }
+  return json({ ok: true });
+}
+async function checkoutConfirm(url, env) {
+  const fail = () => checkoutPage("Link invalid", `<h1>This link is invalid or has expired.</h1><p>Confirmation links are valid for 24 hours and can be used once. Register again to receive a new one.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`);
+  const token = url.searchParams.get("token") || "";
+  if (!token) return fail();
+  const db = requireDb(env);
+  const tokenHash = await sha256Hex(token);
+  const row = await db.prepare("SELECT email, status, token_expires FROM accounts WHERE token_hash = ?").bind(tokenHash).first();
+  if (!row || row.status !== "pending" || !row.token_expires || row.token_expires < Date.now()) return fail();
+  await db.prepare("UPDATE accounts SET status = 'confirmed', confirmed_at = ?, token_hash = NULL, token_expires = NULL WHERE email = ?").bind(Date.now(), row.email).run();
+  return checkoutPage("Account confirmed", `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. This address is your delivery and service address — your contract copy, your draft delivery, and all service messages will arrive here. Step 2 — signing the Sales Engagement — comes next.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -432,6 +532,25 @@ export default {
     if (request.method === "GET" && (url.pathname === "/capsules" || url.pathname.startsWith("/capsules/"))) {
       try { return await handleCapsules(url.pathname, env); }
       catch (error) { return json({ error: `Capsules failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/checkout" && request.method === "GET") {
+      const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/checkout.html", url.origin)) : null;
+      if (page) {
+        const headers = new Headers(page.headers);
+        headers.set("strict-transport-security", HSTS);
+        return new Response(page.body, { status: 200, headers });
+      }
+      return json({ error: "Not found" }, 404);
+    }
+    if (url.pathname === "/checkout/register") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutRegister(request, env); }
+      catch (error) { return json({ ok: false, message: `Registration failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/checkout/confirm") {
+      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutConfirm(url, env); }
+      catch (error) { return json({ error: `Confirmation failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/mcp") {
       if (request.method === "GET") {
