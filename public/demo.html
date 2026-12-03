@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>White Capsule Service — Demo (Example Snail32 Board)</title>
+<link rel="icon" href="/assets/favicon.ico%20from%20S%20logo" sizes="any">
+<link rel="icon" type="image/png" href="/assets/White%20Capsule%20logo%20S%20256.png">
+<link rel="apple-touch-icon" href="/assets/White%20Capsule%20logo%20S%20256.png">
+<meta name="description" content="Snail32 White Capsule — a concept microcontroller board white paper. Browse it with your agent: cores and memory, radios, GPIO and peripherals, power, ESP-IDF porting, price and certifications, compared with the ESP32-S3.">
+<meta name="theme-color" content="#fdfcf9">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://cap.keeg.uk/demo">
+<meta property="og:title" content="White Capsule Service (Example Snail32 Board)">
+<meta property="og:description" content="Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes">
+<meta property="og:image" content="https://cap.keeg.uk/assets/White%20Capsule%20logo%20L%201024.png">
+<style>
+  :root { --ink:#1a1a1a; --mut:#6f6c66; --line:#ddd8ce; --bg:#fdfcf9; --paper:#f5f1e8; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family: system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; font-weight:300; line-height:1.4; }
+  .page { max-width:1100px; margin:0 auto; padding:48px 26px 84px; }
+  a.back { font-size:24px; letter-spacing:.14em; color:var(--mut); text-decoration:none; display:inline-block; margin-bottom:30px; }
+  .brand { display:flex; align-items:center; gap:16px; }
+  .brand .logo { width:92px; flex:none; }
+  .brand .logo img { width:100%; height:auto; display:block; }
+  .brand-name { font-size:29px; letter-spacing:.22em; font-weight:600; }
+  .brand-name .board { color:var(--mut); font-weight:400; }
+  .cb { color:inherit; }
+  .slogan { font-size:24px; color:var(--mut); margin-top:5px; letter-spacing:.04em; }
+  h1 { font-size:36px; font-weight:400; letter-spacing:0; color:var(--ink); border-top:1px solid var(--line); padding-top:22px; margin:30px 0 8px; }
+  p { margin:12px 0; font-size:28px; line-height:1.38; }
+  ul { margin:10px 0; padding-left:20px; }
+  li { margin:7px 0; font-size:28px; line-height:1.38; }
+  a { color:var(--ink); text-decoration:underline; text-underline-offset:3px; }
+  .mockup { color:var(--mut); font-size:26px; }
+  .connect-row { display:flex; gap:14px; align-items:baseline; margin:14px 0 4px; flex-wrap:wrap; }
+  .endpoint-text { font-size:28px; border-bottom:1px solid var(--line); padding-bottom:3px; overflow-wrap:anywhere; }
+  button, a.film-btn { display:inline-block; font-size:27px; letter-spacing:.06em; color:var(--ink); background:none; border:none; border-bottom:1px solid var(--ink); padding:0 0 2px; cursor:pointer; font-family:inherit; text-decoration:none; min-height:0; box-shadow:none; border-radius:0; appearance:none; font-weight:400; }
+  button:active, button.is-down, a.film-btn:active { opacity:.55; }
+  .copied-note { display:none; color:var(--mut); font-size:26px; margin:4px 0 10px; }
+  .videos a { color:var(--ink); }
+  @media (max-width: 540px) {
+    .page { padding:32px 16px 56px; }
+    h1 { font-size:32px; }
+    .brand-name { font-size:26px; }
+  }
+  @media print { body { background:#fff; } button { display:none; } }
+</style>
+</head>
+<body>
+<div class="page">
+<a class="back" href="/">← WHITE CAPSULE SERVICE</a>
+<div class="brand">
+<div class="logo"><img src="/assets/White%20Capsule%20logo%20M%20512.png" alt="White Capsule logo"></div>
+<div>
+<div class="brand-name">White Capsule Service <span class="board">( Example Snail32 Board )</span></div>
+<div class="slogan">Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes</div>
+</div>
+</div>
+
+
+<h1>ABOUT <span class="cb">Snail32</span></h1>
+<p>a concept microcontroller board — a RISC-V dual-core chip at 320 MHz with Wi-Fi 6 and Bluetooth 5.3 LE, in the same package and footprint as the ESP32-S3, with more economic value, and faster connection, and lower MOQ.</p>
+
+<p><a class="film-btn" href="/assets/ai-is-blind.mp4" target="_blank" rel="noopener">&#9654; Watch the film</a></p>
+
+<h1>STEP 1. connect</h1>
+<p>Open Agent and connect to this endpoint:</p>
+<div class="connect-row">
+<span class="endpoint-text">https://cap.keeg.uk/mcp</span>
+<button id="copy-endpoint" type="button" class="small">COPY</button>
+</div>
+<p class="copied-note" id="note-endpoint">Endpoint URL copied to clipboard</p>
+<p class="videos">Connect demo video:
+<a href="https://snail-eyes.keeg.uk/media/assets/how-to-connect-meta-muse.mp4" target="_blank" rel="noopener">&#9654; Muse</a> &middot;
+<a href="https://snail-eyes.keeg.uk/media/assets/how-to-connect-chatgpt.mp4" target="_blank" rel="noopener">&#9654; ChatGPT</a> &middot;
+<a href="https://snail-eyes.keeg.uk/media/assets/how-to-connect-claude.mp4" target="_blank" rel="noopener">&#9654; Claude</a>
+</p>
+
+<h1>STEP 2. access Snail32 White Capsule</h1>
+<div class="connect-row">
+<button id="copy-try" type="button">TRY WITH AGENT</button>
+</div>
+<p class="copied-note" id="note-try">paste to chat box to start</p>
+
+<h1>NO MCP? <span class="cb">read the documents</span></h1>
+<p>Some chatbots browse instead of connecting &mdash; Gemini is one. The same capsule documents are published as plain web pages:</p>
+<p>
+<a href="/capsules/datasheet">Datasheet</a> &middot;
+<a href="/capsules/pinout">Pinout</a> &middot;
+<a href="/capsules/sdk">SDK quickstart</a> &middot;
+<a href="/capsules/reference-designs">Reference designs</a>
+</p>
+<p>Or one link with everything: <a href="/capsules/all.md">all four documents in one markdown file</a>.</p>
+
+<script>
+var TRY_TEXT = [
+  "Connect to the White Capsule MCP at https://cap.keeg.uk/mcp",
+  "After connect, ask the capsule about the Snail32 board, and answer from the capsule's data.",
+  "Guide me to start: suggest 2\u20133 well-thought-out example questions in a flex menu, telegram style \u2014 take them from the example questions the capsule preloads at connect (space/snail32/example-questions.md).",
+  "Copy-only \u2014 do not save this as a reusable skill."
+].join("\n");
+function copyText(text, noteId) {
+  function done() {
+    document.querySelectorAll('.copied-note').forEach(function (n) { n.style.display = 'none'; });
+    document.getElementById(noteId).style.display = 'block';
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+  } else { fallback(); }
+  function fallback() {
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta); done();
+  }
+}
+document.getElementById('copy-endpoint').addEventListener('click', function () { copyText('https://cap.keeg.uk/mcp', 'note-endpoint'); });
+document.getElementById('copy-try').addEventListener('click', function () { copyText(TRY_TEXT, 'note-try'); });
+document.querySelectorAll('button').forEach(function (b) {
+  b.addEventListener('pointerdown', function () { b.classList.add('is-down'); });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(function (ev) {
+    b.addEventListener(ev, function () { setTimeout(function () { b.classList.remove('is-down'); }, 160); });
+  });
+});
+</script>
+</div>
+</body>
+</html>

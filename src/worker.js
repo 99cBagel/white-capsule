@@ -779,6 +779,15 @@ export default {
       try { return await handleCapsules(url.pathname, env); }
       catch (error) { return json({ error: `Capsules failed: ${error?.message || String(error)}` }, 500); }
     }
+    if (url.pathname === "/demo" && request.method === "GET") {
+      const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/demo.html", url.origin)) : null;
+      if (page) {
+        const headers = new Headers(page.headers);
+        headers.set("strict-transport-security", HSTS);
+        return new Response(page.body, { status: 200, headers });
+      }
+      return json({ error: "Not found" }, 404);
+    }
     if (url.pathname === "/checkout" && request.method === "GET") {
       const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/checkout.html", url.origin)) : null;
       if (page) {
