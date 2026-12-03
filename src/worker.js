@@ -504,9 +504,12 @@ async function checkoutConfirm(url, env) {
   const db = requireDb(env);
   const tokenHash = await sha256Hex(token);
   const row = await db.prepare("SELECT email, status, token_expires FROM accounts WHERE token_hash = ?").bind(tokenHash).first();
-  if (!row || row.status !== "pending" || !row.token_expires || row.token_expires < Date.now()) return fail();
-  await db.prepare("UPDATE accounts SET status = 'confirmed', confirmed_at = ?, token_hash = NULL, token_expires = NULL WHERE email = ?").bind(Date.now(), row.email).run();
-  return checkoutPage("Account confirmed", `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. This address is your delivery and service address — your contract copy, your draft delivery, and all service messages will arrive here. Step 2 — signing the Sales Engagement — comes next.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`);
+  if (!row || !row.token_expires || row.token_expires < Date.now()) return fail();
+  const confirmedPage = `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. This address is your delivery and service address — your contract copy, your draft delivery, and all service messages will arrive here. Step 2 — signing the Sales Engagement — comes next.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`;
+  if (row.status === "confirmed") return checkoutPage("Account confirmed", confirmedPage);
+  if (row.status !== "pending") return fail();
+  await db.prepare("UPDATE accounts SET status = 'confirmed', confirmed_at = ? WHERE email = ?").bind(Date.now(), row.email).run();
+  return checkoutPage("Account confirmed", confirmedPage);
 }
 
 export default {
