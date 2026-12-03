@@ -482,16 +482,12 @@ async function checkoutRegister(request, env) {
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ ok: false, message: "Enter a valid email address." }, 400);
   const db = requireDb(env);
   const now = Date.now();
-  const existing = await db.prepare("SELECT email, status FROM accounts WHERE email = ?").bind(email).first();
-  if (existing && existing.status === "confirmed") return json({ ok: true, error: "already_confirmed" });
+  // Rule: every registration is an independent incident, even for an
+  // email that has registered before. Nothing is merged or blocked.
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
   const expires = now + CONFIRM_TTL_MS;
-  if (existing) {
-    await db.prepare("UPDATE accounts SET token_hash = ?, token_expires = ? WHERE email = ?").bind(tokenHash, expires, email).run();
-  } else {
-    await db.prepare("INSERT INTO accounts (email, status, token_hash, token_expires, created_at) VALUES (?, 'pending', ?, ?, ?)").bind(email, tokenHash, expires, now).run();
-  }
+  await db.prepare("INSERT INTO incidents (email, status, token_hash, token_expires, created_at) VALUES (?, 'pending', ?, ?, ?)").bind(email, tokenHash, expires, now).run();
   const link = `https://cap.keeg.uk/checkout/confirm?token=${token}`;
   try { await sendConfirmEmail(env, email, link); }
   catch { return json({ ok: false, message: "Could not send the confirmation email. Please try again." }, 502); }
@@ -503,12 +499,12 @@ async function checkoutConfirm(url, env) {
   if (!token) return fail();
   const db = requireDb(env);
   const tokenHash = await sha256Hex(token);
-  const row = await db.prepare("SELECT email, status, token_expires FROM accounts WHERE token_hash = ?").bind(tokenHash).first();
+  const row = await db.prepare("SELECT id, email, status, token_expires FROM incidents WHERE token_hash = ?").bind(tokenHash).first();
   if (!row || !row.token_expires || row.token_expires < Date.now()) return fail();
   const confirmedPage = `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. This address is your delivery and service address — your contract copy, your draft delivery, and all service messages will arrive here. Step 2 — signing the Sales Engagement — comes next.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`;
   if (row.status === "confirmed") return checkoutPage("Account confirmed", confirmedPage);
   if (row.status !== "pending") return fail();
-  await db.prepare("UPDATE accounts SET status = 'confirmed', confirmed_at = ? WHERE email = ?").bind(Date.now(), row.email).run();
+  await db.prepare("UPDATE incidents SET status = 'confirmed', confirmed_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
   return checkoutPage("Account confirmed", confirmedPage);
 }
 
