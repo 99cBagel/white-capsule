@@ -572,19 +572,94 @@ function agreementText() {
   return lines.join("\n");
 }
 function formatPT(ms) {
-  return new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }).format(new Date(ms));
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles",
+    month: "short", day: "numeric", year: "numeric",
+    hour: "numeric", minute: "2-digit", second: "2-digit",
+    hour12: true, timeZoneName: "short",
+  }).formatToParts(new Date(ms));
+  const get = (t) => (parts.find((x) => x.type === t) || {}).value || "";
+  return `${get("month")} ${get("day")}, ${get("year")}, ${get("hour")}:${get("minute")}:${get("second")} ${get("dayPeriod")} ${get("timeZoneName")}`;
+}
+// Minimal dependency-free PDF writer: plain text pages, core Helvetica.
+function pdfEscape(s) {
+  return s.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+function wrapText(text, width) {
+  const out = [];
+  for (const para of String(text).split("\n")) {
+    if (!para) { out.push(""); continue; }
+    let line = "";
+    for (const word of para.split(" ")) {
+      if ((line + " " + word).trim().length > width) { out.push(line.trim()); line = word; }
+      else line = line + " " + word;
+    }
+    if (line.trim()) out.push(line.trim());
+  }
+  return out;
+}
+function makePdf(title, stampLines, bodyText, footerText) {
+  const PAGE_W = 612, PAGE_H = 792, MARGIN = 54, FONT = 10.5, LEAD = 14.5;
+  const linesPerPage = Math.floor((PAGE_H - 2 * MARGIN) / LEAD);
+  const body = [];
+  body.push(title, "");
+  for (const l of stampLines) body.push(l);
+  body.push("", "");
+  for (const l of wrapText(bodyText, 94)) body.push(l);
+  const pages = [];
+  for (let i = 0; i < body.length; i += linesPerPage) pages.push(body.slice(i, i + linesPerPage));
+  if (!pages.length) pages.push([""]);
+  const objects = [];
+  const pageIds = pages.map((_, i) => 5 + i * 2);
+  objects[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+  objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => id + " 0 R").join(" ")}] /Count ${pages.length} >>`;
+  objects[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+  objects[4] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>";
+  pages.forEach((pageLines, pi) => {
+    const pid = pageIds[pi], cid = pid + 1;
+    objects[pid] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${cid} 0 R >>`;
+    let stream = "";
+    pageLines.forEach((line, li) => {
+      const y = PAGE_H - MARGIN - li * LEAD;
+      const font = li === 0 ? "/F2 12" : "/F1 " + FONT;
+      stream += `BT ${font} Tf ${MARGIN} ${y.toFixed(1)} Td (${pdfEscape(line)}) Tj ET\n`;
+    });
+    const fy = MARGIN - 22;
+    stream += `BT /F1 8.5 Tf ${MARGIN} ${fy} Td (${pdfEscape(footerText + " — Page " + (pi + 1) + " of " + pages.length)}) Tj ET\n`;
+    objects[cid] = `<< /Length ${stream.length} >>\nstream\n${stream}endstream`;
+  });
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  const maxId = Math.max(...Object.keys(objects).map(Number));
+  for (let id = 1; id <= maxId; id++) {
+    offsets[id] = pdf.length;
+    pdf += `${id} 0 obj\n${objects[id] || ""}\nendobj\n`;
+  }
+  const xrefAt = pdf.length;
+  pdf += `xref\n0 ${maxId + 1}\n0000000000 65535 f \n`;
+  for (let id = 1; id <= maxId; id++) pdf += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
+  pdf += `trailer\n<< /Size ${maxId + 1} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF`;
+  return new TextEncoder().encode(pdf);
+}
+function base64Encode(bytes) {
+  let bin = "";
+  const CHUNK = 8192;
+  for (let i = 0; i < bytes.length; i += CHUNK) bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  return btoa(bin);
 }
 async function sendConsentCopy(env, row) {
-  const text = [
-    "You consented to the Sales Engagement below. This email is your copy.",
-    "",
+  const stamp = formatPT(row.consent_at);
+  const stampLines = [
     `Consented by: ${row.email}`,
-    `When: ${formatPT(row.consent_at)} (Pacific)`,
+    `Date and time: ${stamp} (Pacific)`,
     `Incident: #${row.id}`,
     `Agreement version: ${AGREEMENT_VERSION}`,
+  ];
+  const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText().split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
+  const text = [
+    "You consented to the Sales Engagement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to.",
     "",
-    "—",
-    agreementText(),
+    ...stampLines,
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
@@ -592,7 +667,13 @@ async function sendConsentCopy(env, row) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: "Your Sales Engagement — consented copy", text }),
+    body: JSON.stringify({
+      from: CHECKOUT_FROM,
+      to: [row.email],
+      subject: "Your Sales Engagement — consented copy (PDF)",
+      text,
+      attachments: [{ filename: `sales-engagement-incident-${row.id}.pdf`, content: base64Encode(pdf) }],
+    }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
