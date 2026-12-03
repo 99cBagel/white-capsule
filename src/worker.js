@@ -411,7 +411,7 @@ async function handleCapsules(pathname, env) {
 
 // ---- Checkout Step 1: account registration (email confirmation) ----
 const CHECKOUT_FROM = "White Capsule Service <accounts@keeg.uk>";
-const CONFIRM_TTL_MS = 24 * 60 * 60 * 1000;
+const CODE_TTL_MS = 15 * 60 * 1000;
 
 async function sha256Hex(text) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -422,40 +422,16 @@ function randomToken() {
   crypto.getRandomValues(bytes);
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-function checkoutPage(title, inner, script = "") {
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} — White Capsule Service</title>
-<style>
-  body { font-family: system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; background:#fdfcf9; color:#1a1a1a; margin:0; font-weight:300; }
-  main { max-width: 640px; margin: 0 auto; padding: 56px 22px 72px; }
-  .mark { font-size: 13px; letter-spacing:.22em; font-weight:600; }
-  h1 { font-size: 24px; font-weight: 400; margin: 30px 0 10px; }
-  p { font-size: 15px; line-height: 1.6; color:#44413c; }
-  a.action { display:inline-block; margin-top: 18px; font-size: 14px; letter-spacing:.06em; color:#1a1a1a; text-decoration:none; border-bottom:1px solid #1a1a1a; padding-bottom:2px; }
-</style>
-</head>
-<body>
-<main>
-  <div class="mark">WHITE CAPSULE SERVICE</div>
-  ${inner}
-</main>
-${script}
-</body>
-</html>`;
-  return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "strict-transport-security": HSTS } });
-}
-async function sendConfirmEmail(env, email, link) {
+async function sendCodeEmail(env, email, code) {
   const text = [
     "Welcome to White Capsule Service.",
     "",
-    "Confirm this email address to open your account. This address becomes your delivery and service address: your signed contract copy, your draft delivery, and all service messages will be sent here.",
-    link,
+    "Your 3-digit confirmation code is:",
     "",
-    "The link is valid for 24 hours and can be used once.",
+    code,
+    "",
+    "Enter it on the checkout page to open your account. The code expires in 15 minutes. There is no link to click.",
+    "This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.",
     "If you did not request this, ignore this email.",
     "",
     "White Capsule Service",
@@ -463,15 +439,16 @@ async function sendConfirmEmail(env, email, link) {
   ].join("\n");
   const html = `<div style="font-family: system-ui, -apple-system, Arial, sans-serif; color:#1a1a1a; font-weight:300; line-height:1.6;">
 <p>Welcome to White Capsule Service.</p>
-<p>Confirm this email address to open your account. This address becomes your delivery and service address: your signed contract copy, your draft delivery, and all service messages will be sent here.</p>
-<p><a href="${link}" style="color:#1a1a1a;">Confirm my account \u2192</a></p>
-<p style="color:#6f6c66; font-size:13px;">The link is valid for 24 hours and can be used once.<br>If you did not request this, ignore this email.</p>
+<p>Your 3-digit confirmation code is:</p>
+<p style="font-size:32px; font-weight:600; letter-spacing:.35em; margin:10px 0;">${code}</p>
+<p>Enter it on the checkout page to open your account. The code expires in 15 minutes. There is no link to click.</p>
+<p style="color:#6f6c66; font-size:13px;">This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.<br>If you did not request this, ignore this email.</p>
 <p style="color:#6f6c66; font-size:13px;">White Capsule Service — Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes</p>
 </div>`;
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [email], subject: "Confirm your White Capsule account", text, html }),
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [email], subject: `Your White Capsule code: ${code}`, text, html }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
@@ -485,36 +462,40 @@ async function checkoutRegister(request, env) {
   const now = Date.now();
   // Rule: every registration is an independent incident, even for an
   // email that has registered before. Nothing is merged or blocked.
-  const token = randomToken();
-  const tokenHash = await sha256Hex(token);
-  const expires = now + CONFIRM_TTL_MS;
-  await db.prepare("INSERT INTO incidents (email, status, token_hash, token_expires, created_at) VALUES (?, 'pending', ?, ?, ?)").bind(email, tokenHash, expires, now).run();
-  const link = `https://cap.keeg.uk/checkout/confirm?token=${token}`;
-  try { await sendConfirmEmail(env, email, link); }
-  catch { return json({ ok: false, message: "Could not send the confirmation email. Please try again." }, 502); }
-  return json({ ok: true });
-}
-async function checkoutConfirm(url, env) {
-  const fail = () => checkoutPage("Link invalid", `<h1>This link is invalid or has expired.</h1><p>Confirmation links are valid for 24 hours and can be used once. Register again to receive a new one.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`);
-  const token = url.searchParams.get("token") || "";
-  if (!token) return fail();
-  const db = requireDb(env);
-  const tokenHash = await sha256Hex(token);
-  const row = await db.prepare("SELECT id, email, status, token_expires FROM incidents WHERE token_hash = ?").bind(tokenHash).first();
-  if (!row || !row.token_expires || row.token_expires < Date.now()) return fail();
-  if (row.status !== "confirmed" && row.status !== "pending") return fail();
-  if (row.status === "pending") {
-    await db.prepare("UPDATE incidents SET status = 'confirmed', confirmed_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
-  }
-  // Send the browser back to the checkout page with a return code
-  // (1 hour): the waiting checkout tab picks the confirmation up live,
-  // and the code restores the Step 1 state on any browser.
-  const code = randomToken();
+  // Confirmation is a 3-digit code typed on the checkout page — no link.
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000).padStart(3, "0");
   const codeHash = await sha256Hex(code);
-  await db.prepare("UPDATE incidents SET return_hash = ?, return_expires = ? WHERE id = ?").bind(codeHash, Date.now() + RETURN_TTL_MS, row.id).run();
-  return new Response(null, { status: 302, headers: { location: `/checkout/return?code=${code}`, "cache-control": "no-store", "strict-transport-security": HSTS } });
+  const expires = now + CODE_TTL_MS;
+  const info = await db.prepare("INSERT INTO incidents (email, status, token_hash, token_expires, created_at) VALUES (?, 'pending', ?, ?, ?)").bind(email, codeHash, expires, now).run();
+  const incidentId = info.meta.last_row_id;
+  try { await sendCodeEmail(env, email, code); }
+  catch { return json({ ok: false, message: "Could not send the code email. Please try again." }, 502); }
+  return json({ ok: true, incident_id: incidentId });
 }
-
+async function checkoutVerify(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, message: "Invalid request." }, 400); }
+  const incidentId = Number(body?.incident_id || 0);
+  const code = String(body?.code || "").trim();
+  if (!incidentId || !/^\d{3}$/.test(code)) return json({ ok: false, message: "Enter the 3-digit code from the email." }, 400);
+  const db = requireDb(env);
+  const row = await db.prepare("SELECT id, email, status, token_hash, token_expires, attempts FROM incidents WHERE id = ?").bind(incidentId).first();
+  if (!row || row.status !== "pending") return json({ ok: false, message: "That registration is no longer open. Please register again." }, 400);
+  if ((row.attempts || 0) >= 5) return json({ ok: false, message: "Too many tries. Please register again to get a new code." }, 400);
+  if (!row.token_expires || row.token_expires < Date.now()) return json({ ok: false, message: "That code has expired. Please register again to get a new code." }, 400);
+  const hash = await sha256Hex(code);
+  if (hash !== row.token_hash) {
+    await db.prepare("UPDATE incidents SET attempts = COALESCE(attempts, 0) + 1 WHERE id = ?").bind(incidentId).run();
+    return json({ ok: false, message: "That code doesn't match. Check the email and try again." }, 400);
+  }
+  const now = Date.now();
+  const sessionCode = randomToken();
+  const sessionHash = await sha256Hex(sessionCode);
+  // The typed code is kept as the incident's project code: it becomes
+  // the digit part of the Project Case ID when the deposit is paid.
+  await db.prepare("UPDATE incidents SET status = 'confirmed', confirmed_at = ?, token_hash = NULL, project_code = ?, return_hash = ?, return_expires = ? WHERE id = ?").bind(now, code, sessionHash, now + RETURN_TTL_MS, incidentId).run();
+  return json({ ok: true, email: row.email, incident_id: incidentId, code: sessionCode, consented: false, consent_at: null, case: null });
+}
 const RETURN_TTL_MS = 60 * 60 * 1000;
 
 async function findReturnIncident(env, code) {
@@ -524,21 +505,6 @@ async function findReturnIncident(env, code) {
   const row = await db.prepare("SELECT id, email, status, return_expires, consent_at FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return null;
   return row;
-}
-async function checkoutReturn(url, env) {
-  const code = url.searchParams.get("code") || "";
-  const row = await findReturnIncident(env, code);
-  if (!row) {
-    return checkoutPage("Link invalid", `<h1>This link is invalid or has expired.</h1><p>Return links are valid for 1 hour. Your account confirmation itself does not expire — register again to receive a new link.</p><a class="action" href="/checkout">Back to checkout \u2192</a>`);
-  }
-  const script = `<script>
-  try {
-    localStorage.setItem("wc-checkout-return", JSON.stringify({ code: "${code}", ts: Date.now() }));
-    var bc = ("BroadcastChannel" in window) ? new BroadcastChannel("wc-checkout-flow") : null;
-    if (bc) bc.postMessage({ type: "confirmed", code: "${code}" });
-  } catch (e) {}
-</` + `script>`;
-  return checkoutPage("Account confirmed", `<h1>Account confirmed.</h1><p>Your account is open under <b>${escHtml(row.email)}</b>. Return to your checkout tab to continue to Step 2 — you can close this tab.</p><a class="action" href="/checkout?c=${code}">Continue at checkout \u2192</a>`, script);
 }
 async function checkoutResume(request, env) {
   let body;
@@ -550,22 +516,17 @@ async function checkoutResume(request, env) {
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
-const AGREEMENT_VERSION = "v2-2026-12-02";
-const AGREEMENT_TITLE = "Sales Engagement — White Capsule Service";
-const AGREEMENT_INTRO = "Between the Provider (White Capsule Service) and the Client (the account holder identified by the account email).";
+const AGREEMENT_VERSION = "v3-2026-12-03";
+const AGREEMENT_TITLE = "Temporary Service Agreement — White Capsule Service";
+const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a temporary agreement for a single project — one White Capsule conversion. It starts when the deposit is paid and ends when the final capsule is delivered.";
 const AGREEMENT_CLAUSES = [
-  ["Services", "The service provider (\"Provider\") converts the Client's documents into a White Capsule (\"Capsule\"): the documents' content, structured as agent-ready knowledge and served to AI agents at the project's own address in the format cap_<project>.keeg.uk."],
-  ["Input and scope", "The Client provides the source documents in the accepted formats (PDF, Word, Markdown, images). The Capsule's content is built from those documents only. The Provider may decline material in unsupported formats, or material the Client has no right to submit."],
-  ["Fees and payment", "The fee is set by the pages of the source documents the Client provides, counted in total across the documents for one Capsule: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before conversion begins; the balance is due on the Client's approval of the draft. Prices exclude taxes and duties, which are the Client's responsibility where applicable."],
-  ["Accuracy", "The Capsule is reasonably accurate per the documents the Client provides. The Provider is not responsible for errors or omissions in the Client's source documents, nor for any engineering or business outcome reached using the Capsule. Values the documents do not establish are not invented."],
-  ["Deliverable and access", "The deliverable is the Capsule at its project address. Access is agent-mediated and anonymous by design: read-only, no registration, no logging, no visit records retained."],
-  ["Project property", "The Client's documents, and the Capsule content derived from them, belong to the Client. The White Capsule platform — software, tools, and know-how — remains the property of the Provider. The Client may not copy, modify, decompile, or reverse-engineer the platform."],
-  ["Confidentiality; Client's proprietary information", "All documents and information the Client provides are the Client's proprietary and confidential information. The Provider holds them in confidence: the Provider does not disclose them to any third party, does not use them for any purpose other than providing the service under this engagement, and does not use them to train models. The Provider retains them only as needed to build and operate the Capsule. This clause survives the end of the engagement."],
-  ["Service warranty", "The Provider warrants: (a) support 5 × 8 (five days a week, business hours) with a 12-hour response window; (b) the service contains no intentional malware by the Provider; (c) the service, as provided, does not infringe any third-party rights; (d) the Provider is a US Citizen. Except as stated in this clause, the service is provided \"as is,\" without other warranties, express or implied."],
-  ["Limitation of liability", "To the fullest extent permitted by law: (a) the Provider's total liability arising out of or relating to this engagement shall not exceed the fees the Client has paid for the Capsule concerned; (b) in no event is the Provider liable for indirect, incidental, special, or consequential damages, including lost profits, lost revenue, loss of data, or business interruption, even if advised of the possibility of such damages; (c) the Provider is not liable for any decision, action, or outcome taken in reliance on the Capsule's content — the Capsule is an informational tool, and the Client is responsible for verifying its content before use; (d) the Client's sole remedy for dissatisfaction with a Capsule is correction of its content or, at the Provider's option, a refund of the fees paid for that Capsule. Nothing in this clause limits liability that cannot be limited under applicable law."],
-  ["Indemnity", "The Client shall indemnify and hold harmless the Provider against claims, damages, and costs arising from the Client's documents and content, and from the Client's use of the Capsule."],
-  ["Order of terms", "These terms are the Sales Engagement for the related order. Any conflicting term in a Client purchase order or other Client document is rejected and does not apply."],
-  ["General", "This engagement is governed by the laws of the State of California. If any clause is held unenforceable, the remaining clauses stay in full effect. Failure to enforce a clause is not a waiver of it."],
+  ["Service scope", "The Provider converts the Client's documents into a White Capsule — the content, structured as agent-ready knowledge. It is built only from the documents the Client provides: PDF, Word, Markdown, or images."],
+  ["Pricing", "The fee follows the total pages of the source documents: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before work begins; the balance on the Client's approval of the draft."],
+  ["Delivery", "The draft capsule is delivered to the account email for review. On approval and payment of the balance, the final capsule goes live at <project>.keeg.uk — read-only and anonymous by design — and stays available for 2 years from delivery."],
+  ["Limited liability", "Any claim or damage arising from this engagement is limited to the service fees received for the capsule concerned — the Provider's total liability shall not exceed that amount. The Provider is not liable for indirect or consequential damages, or for decisions or outcomes taken in reliance on the capsule's content; the Client's only remedy is correction of the content or a refund of that capsule's fees."],
+  ["Client confidentiality", "The Client's documents are the Client's proprietary information, held in confidence. The Provider does not disclose them, does not use them for any other purpose, and does not use them to train models."],
+  ["Indemnity", "The Client indemnifies and holds harmless the Provider against claims, damages, and costs arising from the Client's documents and content, and from the Client's use of the capsule."],
+  ["Governing law", "This engagement is governed by the laws of the State of California. If any section is held unenforceable, the remaining sections stay in full effect."],
 ];
 function agreementText() {
   const lines = [AGREEMENT_TITLE, AGREEMENT_INTRO, ""];
@@ -658,7 +619,7 @@ async function sendConsentCopy(env, row) {
   ];
   const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText().split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
   const text = [
-    "You consented to the Sales Engagement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to.",
+    "You consented to the Temporary Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to.",
     "",
     ...stampLines,
     "",
@@ -671,9 +632,9 @@ async function sendConsentCopy(env, row) {
     body: JSON.stringify({
       from: CHECKOUT_FROM,
       to: [row.email],
-      subject: "Your Sales Engagement — consented copy (PDF)",
+      subject: "Your Temporary Service Agreement — consented copy (PDF)",
       text,
-      attachments: [{ filename: `sales-engagement-incident-${row.id}.pdf`, content: base64Encode(pdf) }],
+      attachments: [{ filename: `service-agreement-incident-${row.id}.pdf`, content: base64Encode(pdf) }],
     }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
@@ -697,14 +658,19 @@ async function checkoutConsent(request, env) {
 }
 
 // ---- Checkout Step 3: deposit via Stripe Payment Link; a paid deposit opens a case ----
-function mintCaseId(email, paidAtMs) {
-  const [local, domainRaw] = String(email).toLowerCase().split("@");
-  const initials = (local || "").split(".").map((s) => (s.replace(/[^a-z0-9]/g, "")[0] || "")).join("");
-  const domName = (domainRaw || "").split(".")[0].replace(/[^a-z0-9]/g, "");
-  const domShort = domName === "gmail" ? "gm" : domName.slice(0, 2);
-  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(paidAtMs));
+function mintCaseId(email, digits) {
+  const local = String(email).toLowerCase().split("@")[0] || "";
+  const alphaSegs = local.split(".").filter((s) => /^[a-z]/.test(s)).map((s) => s[0]);
+  let letters;
+  if (alphaSegs.length >= 2) letters = alphaSegs.slice(0, 2).join("");
+  else if (alphaSegs.length === 1) letters = alphaSegs[0] + (local.replace(/[^a-z]/g, "")[1] || "x");
+  else letters = local.replace(/[^a-z0-9]/g, "").slice(0, 2) || "wc";
+  return `${letters}${digits}`;
+}
+function timeDigits(ms) {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
   const get = (t) => (parts.find((x) => x.type === t) || {}).value || "00";
-  return `${initials}${domShort}${get("hour")}${get("minute")}`;
+  return `${get("hour")}${get("minute")}`;
 }
 async function sendCaseEmail(env, row) {
   const text = [
@@ -712,7 +678,7 @@ async function sendCaseEmail(env, row) {
     "",
     `Project Case ID: ${row.case_id}`,
     `Tier: ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${row.fee - row.deposit}.00 due on your approval of the draft`,
-    `Your capsule will be delivered at: cap_${row.case_id}.keeg.uk`,
+    `Your capsule will be delivered at: ${row.case_id}.keeg.uk`,
     "",
     "Next step — send your source documents: reply to this email with the documents attached (PDF, Word, Markdown, or images). The draft delivery will come to this email address.",
     "",
@@ -749,23 +715,23 @@ async function checkoutDepositReturn(request, env) {
   const ref = String(sess.client_reference_id || "");
   const db = requireDb(env);
   const refHash = await sha256Hex(ref);
-  const incident = await db.prepare("SELECT id, email FROM incidents WHERE return_hash = ?").bind(refHash).first();
+  const incident = await db.prepare("SELECT id, email, project_code FROM incidents WHERE return_hash = ?").bind(refHash).first();
   if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
   if (sess.payment_status !== "paid") return depositPage("That payment is not complete.", ["No case has been opened. You can return to the checkout and try again."], ref);
   const existing = await db.prepare("SELECT case_id FROM cases WHERE stripe_session = ?").bind(sessionId).first();
-  if (existing) return depositPage("Deposit received.", [`Your Project Case ID is <b>${existing.case_id}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>cap_${existing.case_id}.keeg.uk</b>.`], ref);
+  if (existing) return depositPage("Deposit received.", [`Your Project Case ID is <b>${existing.case_id}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>${existing.case_id}.keeg.uk</b>.`], ref);
   const amount = Number(sess.amount_total || 0);
   const tier = amount === 25000 ? 1 : amount === 50000 ? 2 : 0;
   if (!tier) return depositPage("That payment amount does not match a tier.", ["No case has been opened. Please contact White Capsule Service."], ref);
   const fee = tier === 1 ? 500 : 1000;
   const deposit = fee / 2;
   const now = Date.now();
-  let caseId = mintCaseId(incident.email, now);
+  let caseId = mintCaseId(incident.email, incident.project_code || timeDigits(now).slice(-3));
   const clash = await db.prepare("SELECT id FROM cases WHERE case_id = ?").bind(caseId).first();
   if (clash) caseId = `${caseId}${incident.id}`;
   await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now).run();
   try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit }); } catch { /* the case stands; the ID is on this page */ }
-  return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>cap_${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
+  return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
 }
 
 export default {
@@ -806,15 +772,10 @@ export default {
       try { return await checkoutRegister(request, env); }
       catch (error) { return json({ ok: false, message: `Registration failed: ${error?.message || String(error)}` }, 500); }
     }
-    if (url.pathname === "/checkout/confirm") {
-      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-      try { return await checkoutConfirm(url, env); }
-      catch (error) { return json({ error: `Confirmation failed: ${error?.message || String(error)}` }, 500); }
-    }
-    if (url.pathname === "/checkout/return") {
-      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-      try { return await checkoutReturn(url, env); }
-      catch (error) { return json({ error: `Return failed: ${error?.message || String(error)}` }, 500); }
+    if (url.pathname === "/checkout/verify") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await checkoutVerify(request, env); }
+      catch (error) { return json({ ok: false, message: `Verification failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/checkout/resume") {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);

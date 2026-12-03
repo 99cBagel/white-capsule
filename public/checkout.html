@@ -70,6 +70,13 @@
         <button class="action" id="reg-btn" type="submit">Register →</button>
       </form>
       <div class="msg" id="reg-msg" hidden></div>
+      <div id="code-area" hidden>
+        <div style="display:flex; gap:14px; align-items:baseline; margin-top:16px; flex-wrap:wrap;">
+          <input class="field" id="code-input" inputmode="numeric" autocomplete="one-time-code" placeholder="3-digit code" maxlength="3" style="letter-spacing:.35em; max-width:190px;">
+          <button class="action" id="code-btn" type="button">Confirm code →</button>
+        </div>
+        <div class="msg" id="code-msg" hidden></div>
+      </div>
       </div>
       <div id="reg-done" hidden>
         <div class="msg">Confirmed — <b id="reg-done-email"></b></div>
@@ -84,8 +91,8 @@
     <div>
       <div class="kicker">STEP 2</div>
       <div class="name">Sign the Engagement</div>
-      <div class="one">The Sales Engagement — read it, then consent by click.</div>
-      <div class="recv" id="step2-recv">You receive — <b>a copy of the signed Sales Engagement, by email</b></div>
+      <div class="one">The Temporary Service Agreement — read it, then consent by click.</div>
+      <div class="recv" id="step2-recv">You receive — <b>a copy of the consented Temporary Service Agreement, by email</b></div>
     </div>
     <div class="detail" id="step2-detail" hidden>
       <div id="agreement-box" style="font-size:13px; line-height:1.65; max-width:640px;">Loading the agreement…</div>
@@ -131,7 +138,7 @@
       <div class="kicker">STEP 4</div>
       <div class="name">Approve &amp; Settle</div>
       <div class="one">Approve the draft. Pay the balance. It goes live.</div>
-      <div class="recv">You receive — <b>final delivery at cap_&lt;project&gt;.keeg.uk</b></div>
+      <div class="recv">You receive — <b>final delivery at &lt;project&gt;.keeg.uk</b></div>
     </div>
   </section>
 </main>
@@ -141,6 +148,7 @@
   const emailInput = document.getElementById("reg-email");
   const btn = document.getElementById("reg-btn");
   const msg = document.getElementById("reg-msg");
+  let pendingIncident = null;
 
   function showMsg(text, isErr) {
     msg.hidden = false;
@@ -163,7 +171,10 @@
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
         form.hidden = true;
-        showMsg("Confirmation sent — check your email and click the link to open your account. The link is valid for 24 hours.");
+        pendingIncident = data.incident_id;
+        document.getElementById("code-area").hidden = false;
+        showMsg("Code sent — check your email and enter the 3-digit code here. It expires in 15 minutes.");
+        document.getElementById("code-input").focus();
       } else if (data.error === "already_confirmed") {
         form.hidden = true;
         showMsg("This email already has a confirmed account. Continue to Step 2 when it opens.");
@@ -174,6 +185,40 @@
     } catch (e) {
       showMsg("Could not reach the service. Please try again.", true);
       btn.disabled = false;
+    }
+  });
+
+  const codeBtn = document.getElementById("code-btn");
+  const codeInput = document.getElementById("code-input");
+  const codeMsg = document.getElementById("code-msg");
+  function showCodeMsg(text, isErr) {
+    codeMsg.hidden = false;
+    codeMsg.textContent = text;
+    codeMsg.className = "msg" + (isErr ? " err" : "");
+  }
+  codeBtn.addEventListener("click", async () => {
+    const code = codeInput.value.trim();
+    if (!/^\d{3}$/.test(code)) { showCodeMsg("Enter the 3-digit code from the email.", true); codeInput.focus(); return; }
+    if (!pendingIncident) { showCodeMsg("Please register first to get a code.", true); return; }
+    codeBtn.disabled = true;
+    showCodeMsg("Checking…");
+    try {
+      const res = await fetch("/checkout/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ incident_id: pendingIncident, code })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        try { sessionStorage.setItem("wc-checkout-code", data.code); } catch (e) {}
+        if (window.__wcShowConfirmed) window.__wcShowConfirmed(data.email, data.consented, data.consent_at, data.case);
+      } else {
+        showCodeMsg(data.message || "Something went wrong. Please try again.", true);
+        codeBtn.disabled = false;
+      }
+    } catch (e) {
+      showCodeMsg("Could not reach the service. Please try again.", true);
+      codeBtn.disabled = false;
     }
   });
 </script>
@@ -249,7 +294,8 @@
       if (window.__wcActivateStep2) window.__wcActivateStep2();
       if (window.__wcActivateStep3) window.__wcActivateStep3();
     }
-    async function resumeWith(code) {
+    window.__wcShowConfirmed = showConfirmed;
+  async function resumeWith(code) {
       if (!code || resumed) return;
       try {
         const res = await fetch("/checkout/resume", {
@@ -384,7 +430,7 @@
       detail.hidden = true;
       doneBox.hidden = false;
       document.getElementById("case-id").textContent = c.case_id;
-      document.getElementById("case-url").textContent = "cap_" + c.case_id + ".keeg.uk";
+      document.getElementById("case-url").textContent = c.case_id + ".keeg.uk";
       const recv = document.getElementById("step3-recv");
       if (recv) recv.hidden = true;
       const s3 = document.getElementById("step3");
