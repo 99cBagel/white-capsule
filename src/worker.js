@@ -521,7 +521,7 @@ const AGREEMENT_VERSION = "v3-2026-12-03";
 const AGREEMENT_TITLE = "Temporary Service Agreement — White Capsule Service";
 const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a temporary agreement for a single project — one White Capsule conversion. It starts when the deposit is paid and ends when the final capsule is delivered.";
 const AGREEMENT_CLAUSES = [
-  ["Services", "The service provider (\"Provider\") converts the Client's documents into a White Capsule (\"Capsule\") and provides hosting for 2 years."],
+  ["Services", "The Provider converts the Client's documents into a White Capsule (\"Capsule\") and hosts the Capsule for 2 years from delivery."],
   ["Pricing", "The fee follows the total pages of the source documents: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before work begins; the balance on the Client's approval of the draft."],
   ["Delivery", "The draft capsule is delivered to the account email for review. On approval and payment of the balance, the final capsule goes live at <project>.keeg.uk — read-only and anonymous by design — and stays available for 2 years from delivery."],
   ["Limited liability", "Any claim or damage arising from this engagement is limited to the service fees received for the capsule concerned — the Provider's total liability shall not exceed that amount. The Provider is not liable for indirect or consequential damages, or for decisions or outcomes taken in reliance on the capsule's content; the Client's only remedy is correction of the content or a refund of that capsule's fees."],
