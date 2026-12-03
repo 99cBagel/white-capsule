@@ -42,11 +42,7 @@
 </head>
 <body>
 
-    <h1 style="font-size:24px; font-weight:400; margin:30px 0 10px;">Checkout is already open in another tab.</h1>
-    <p style="font-size:15px; line-height:1.6; color:var(--mut);">Only one checkout tab runs at a time. Continue in the first tab — when it closes, this tab takes over automatically.</p>
-  </div>
-</div>
-<main>
+  <main>
   <a class="back" href="/">← WHITE CAPSULE SERVICE</a>
   <div class="mark">WHITE CAPSULE SERVICE</div>
   <div class="slogan">Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes</div>
@@ -333,6 +329,7 @@
       catch (e) { return new Date(ts).toLocaleString(); }
     }
     function showStep2Done(ts, emailed) {
+      window.__wcConsented = true;
       detail.hidden = true;
       doneBox.hidden = false;
       document.getElementById("consent-when").textContent = fmtWhen(ts);
