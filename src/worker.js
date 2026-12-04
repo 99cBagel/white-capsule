@@ -632,11 +632,12 @@ async function sendConsentCopy(env, row) {
     `Consented by: ${row.email}`,
     `Date and time: ${stamp} (Pacific)`,
     ...(row.consent_tier ? [`Tier: ${row.consent_tier}`] : []),
+    ...(row.case_id ? [`Project Case ID: ${row.case_id}`] : []),
     `Agreement version: ${AGREEMENT_VERSION}`,
   ];
   const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
   const text = [
-    "You consented to the Temporary Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to.",
+    "You consented to the Temporary Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to." + (row.case_id ? " It carries your Project Case ID." : ""),
     "",
     ...stampLines,
     "",
@@ -672,9 +673,9 @@ async function checkoutConsent(request, env) {
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ua = (request.headers.get("user-agent") || "").slice(0, 300);
   await db.prepare("UPDATE incidents SET consent_at = ?, consent_ip = ?, consent_ua = ?, consent_version = ?, consent_tier = ? WHERE id = ?").bind(now, ip, ua, AGREEMENT_VERSION, tier, row.id).run();
-  let emailed = false;
-  try { await sendConsentCopy(env, { id: row.id, email: row.email, consent_at: now, consent_tier: tier }); emailed = true; } catch { emailed = false; }
-  return json({ ok: true, consent_at: now, emailed, tier });
+  // The agreement copy (PDF) is sent after Step 3, once the deposit opens
+  // the case, so the PDF can carry the Project Case ID.
+  return json({ ok: true, consent_at: now, emailed: false, tier });
 }
 
 // ---- Checkout Step 3: deposit via Stripe Payment Link; a paid deposit opens a case ----
@@ -736,7 +737,7 @@ async function checkoutDepositReturn(request, env) {
   const ref = String(sess.client_reference_id || "");
   const db = requireDb(env);
   const refHash = await sha256Hex(ref);
-  const incident = await db.prepare("SELECT id, email, project_code FROM incidents WHERE return_hash = ?").bind(refHash).first();
+  const incident = await db.prepare("SELECT id, email, project_code, consent_at, consent_tier FROM incidents WHERE return_hash = ?").bind(refHash).first();
   if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
   if (sess.payment_status !== "paid") return depositPage("That payment is not complete.", ["No case has been opened. You can return to the checkout and try again."], ref);
   const existing = await db.prepare("SELECT case_id FROM cases WHERE stripe_session = ?").bind(sessionId).first();
@@ -753,6 +754,9 @@ async function checkoutDepositReturn(request, env) {
   if (clash) caseId = `${caseId}${incident.id}`;
   await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now).run();
   try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit }); } catch { /* the case stands; the ID is on this page */ }
+  if (incident.consent_at) {
+    try { await sendConsentCopy(env, { email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case stands; the copy can be re-sent */ }
+  }
   return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
 }
 
