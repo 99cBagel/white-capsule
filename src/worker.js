@@ -518,11 +518,11 @@ async function checkoutResume(request, env) {
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
-const AGREEMENT_VERSION = "v9-2026-12-03";
+const AGREEMENT_VERSION = "v10-2026-12-03";
 const AGREEMENT_TITLE = "Short-Form Service Agreement";
 const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a short-form agreement for a single project — one Capsule service, as described below.";
 const AGREEMENT_CLAUSES = [
-  ["Service", "The Provider offers an MCP-powered hosting service for product or service information (the \"Capsule\"). The Client engages the Provider to obtain use of the Capsule."],
+  ["Service", "The Provider builds an MCP-compliant knowledge service from the Client's documents and hosts it (the \"Capsule\"). The Client engages the Provider for this one project."],
   ["Pricing", "The fee follows the total pages of the source documents: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before work begins; the balance on the Client's approval of the draft."],
   ["Delivery", "Delivery is the URL endpoint of the Capsule, in the format https://<project>.keeg.uk. The Provider hosts the Capsule at that endpoint for 2 years from delivery."],
   ["Limited liability", "Any claim or damage arising from this engagement is limited to the service fees received for the Capsule concerned — the Provider's total liability shall not exceed that amount. The Provider is not liable for indirect or consequential damages, or for decisions or outcomes taken in reliance on the Capsule's content; the Client's only remedy is correction of the content or a refund of that Capsule's fees."],
