@@ -759,7 +759,7 @@ async function checkoutDepositReturn(request, env) {
   const existing = await db.prepare("SELECT case_id FROM cases WHERE stripe_session = ?").bind(sessionId).first();
   if (existing) return depositPage("Deposit received.", [`Your Project Case ID is <b>${existing.case_id}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>${existing.case_id}.keeg.uk</b>.`], ref);
   const amount = Number(sess.amount_total || 0);
-  const LINK_TIERS = { plink_1UikWLB232PhnI4m3rUghfBT: 1 };
+  const LINK_TIERS = { plink_1UikWLB232PhnI4m3rUghfBT: 1, plink_1Uip3WB232PhnI4mWv17evX5: 1, plink_1Uip4kB232PhnI4mQiK8a8Qa: 2 };
   const tier = LINK_TIERS[String(sess.payment_link || "")] || (amount === 25000 ? 1 : amount === 50000 ? 2 : 0);
   if (!tier) return depositPage("That payment amount does not match a tier.", ["No case has been opened. Please contact White Capsule Service."], ref);
   const fee = tier === 1 ? 500 : 1000;
