@@ -518,15 +518,17 @@ async function checkoutResume(request, env) {
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
-const AGREEMENT_VERSION = "v3-2026-12-03";
+const AGREEMENT_VERSION = "v4-2026-12-03";
 const AGREEMENT_TITLE = "Short-Form Service Agreement";
 const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a temporary agreement for a single project — one White Capsule conversion. It starts when the deposit is paid and ends when the final capsule is delivered.";
 const AGREEMENT_CLAUSES = [
-  ["Services", "The Provider converts the Client's documents into a White Capsule (\"Capsule\") and hosts the Capsule for 2 years from delivery."],
+  ["Service", "The Provider offers an MCP-powered hosting service for product or service information (the \"Capsule\"). The Client engages the Provider to obtain use of the Capsule."],
   ["Pricing", "The fee follows the total pages of the source documents: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before work begins; the balance on the Client's approval of the draft."],
-  ["Delivery", "The draft capsule is delivered to the account email for review. On approval and payment of the balance, the final capsule goes live at <project>.keeg.uk — read-only and anonymous by design — and stays available for 2 years from delivery."],
-  ["Limited liability", "Any claim or damage arising from this engagement is limited to the service fees received for the capsule concerned — the Provider's total liability shall not exceed that amount. The Provider is not liable for indirect or consequential damages, or for decisions or outcomes taken in reliance on the capsule's content; the Client's only remedy is correction of the content or a refund of that capsule's fees."],
+  ["Delivery", "Delivery is the URL endpoint of the Capsule, in the format <project>.keeg.uk — read-only and anonymous by design."],
+  ["Limited liability", "Any claim or damage arising from this engagement is limited to the service fees received for the Capsule concerned — the Provider's total liability shall not exceed that amount. The Provider is not liable for indirect or consequential damages, or for decisions or outcomes taken in reliance on the Capsule's content; the Client's only remedy is correction of the content or a refund of that Capsule's fees."],
   ["Client confidentiality", "The Client's documents are the Client's proprietary information, held in confidence. The Provider does not disclose them, does not use them for any other purpose, and does not use them to train models."],
+  ["Property", "The Provider is the sole owner of the Capsule. The Client has the right to use the Capsule during the term. At the end of the agreement, or at the Client's request, the Provider shall delete the related Capsule."],
+  ["End of Service", "When the service ends, the Provider disposes of everything Capsule-related: the hosting endpoint is taken down, the Capsule is no longer accessible to anyone, and the Capsule data are removed."],
   ["Indemnity", "The Client indemnifies and holds harmless the Provider against claims, damages, and costs arising from the Client's documents and content, and from the Client's use of the capsule."],
   ["Governing law", "This engagement is governed by the laws of the State of California. If any section is held unenforceable, the remaining sections stay in full effect."],
 ];
