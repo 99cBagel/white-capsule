@@ -430,7 +430,7 @@ async function sendCodeEmail(env, email, code) {
     "",
     code,
     "",
-    "Enter it on the checkout page to open your account. The code expires in 15 minutes. There is no link to click.",
+    "Enter it on the Order Now page to open your account. The code expires in 15 minutes. There is no link to click.",
     "This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.",
     "If you did not request this, ignore this email.",
     "",
@@ -442,7 +442,7 @@ async function sendCodeEmail(env, email, code) {
 <p>Welcome to White Capsule Service.</p>
 <p>Your 3-digit confirmation code is:</p>
 <p style="font-size:32px; font-weight:600; letter-spacing:.35em; margin:10px 0;">${code}</p>
-<p>Enter it on the checkout page to open your account. The code expires in 15 minutes. There is no link to click.</p>
+<p>Enter it on the Order Now page to open your account. The code expires in 15 minutes. There is no link to click.</p>
 <p style="color:#6f6c66; font-size:13px;">This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.<br>If you did not request this, ignore this email.</p>
 <p style="color:#6f6c66; font-size:13px;">White Capsule Service — Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes<br />Simon - 619-837-5544</p>
 </div>`;
@@ -519,7 +519,7 @@ async function checkoutResume(request, env) {
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
 const AGREEMENT_VERSION = "v3-2026-12-03";
-const AGREEMENT_TITLE = "Temporary Service Agreement — White Capsule Service";
+const AGREEMENT_TITLE = "Short-Form Service Agreement";
 const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a temporary agreement for a single project — one White Capsule conversion. It starts when the deposit is paid and ends when the final capsule is delivered.";
 const AGREEMENT_CLAUSES = [
   ["Services", "The Provider converts the Client's documents into a White Capsule (\"Capsule\") and hosts the Capsule for 2 years from delivery."],
@@ -637,7 +637,7 @@ async function sendConsentCopy(env, row) {
   ];
   const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
   const text = [
-    "You consented to the Temporary Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to." + (row.case_id ? " It carries your Project Case ID." : ""),
+    "You consented to the Short-Form Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to." + (row.case_id ? " It carries your Project Case ID." : ""),
     "",
     ...stampLines,
     "",
@@ -651,7 +651,7 @@ async function sendConsentCopy(env, row) {
     body: JSON.stringify({
       from: CHECKOUT_FROM,
       to: [row.email],
-      subject: "Your Temporary Service Agreement — consented copy (PDF)",
+      subject: "Your Short-Form Service Agreement — consented copy (PDF)",
       text,
       attachments: [{ filename: "service-agreement.pdf", content: base64Encode(pdf) }],
     }),
@@ -715,7 +715,7 @@ async function sendCaseEmail(env, row) {
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
 function depositPage(title, lines, backCode) {
-  const back = backCode ? `<p style="margin-top:22px;"><a href="/checkout?c=${backCode}" style="color:#111;">Back to checkout →</a></p>` : "";
+  const back = backCode ? `<p style="margin-top:22px;"><a href="/checkout?c=${backCode}" style="color:#111;">Back to Order Now →</a></p>` : "";
   return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} — White Capsule Service</title></head>
