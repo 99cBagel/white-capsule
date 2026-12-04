@@ -788,6 +788,24 @@ export default {
       }
       return json({ error: "Not found" }, 404);
     }
+    if (url.pathname === "/contact" && request.method === "GET") {
+      const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/contact.html", url.origin)) : null;
+      if (page) {
+        const headers = new Headers(page.headers);
+        headers.set("strict-transport-security", HSTS);
+        return new Response(page.body, { status: 200, headers });
+      }
+      return json({ error: "Not found" }, 404);
+    }
+    if (url.pathname === "/pricing" && request.method === "GET") {
+      const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/pricing.html", url.origin)) : null;
+      if (page) {
+        const headers = new Headers(page.headers);
+        headers.set("strict-transport-security", HSTS);
+        return new Response(page.body, { status: 200, headers });
+      }
+      return json({ error: "Not found" }, 404);
+    }
     if (url.pathname === "/checkout" && request.method === "GET") {
       const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/checkout.html", url.origin)) : null;
       if (page) {
