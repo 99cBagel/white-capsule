@@ -111,7 +111,7 @@
       <div class="kicker">STEP 3</div>
       <div class="name">Submit &amp; Deposit</div>
       <div class="one">The 50% deposit for your tier, by card.</div>
-      <div class="recv" id="step3-recv">You receive — <b>your service agreement copy and receipt, with instructions to provide your input</b></div>
+      <div class="recv" id="step3-recv">You receive — <b>your service agreement copy and receipt, with instructions to provide your input</b> <span id="wc-test-pay" style="cursor:pointer;font-size:13px;opacity:.45;margin-left:4px">&#128138;</span></div>
     </div>
     <div class="detail" id="step3-detail" hidden>
       <div class="msg" id="step3-summary" hidden></div>
@@ -372,6 +372,7 @@
 <script>
   // Step 3: tier pick + Stripe deposit (Payment Links, prefilled). FILL IN the two links.
   (function () {
+    const TEST_LINK = "https://buy.stripe.com/6oU14m9atb2O82r7wTc7u00";
     const TIER_LINKS = { "1": "https://buy.stripe.com/6oU14m9atb2O82r7wTc7u00", "2": "https://buy.stripe.com/test_7sYaEW2RCdP2gR98zyc7u01" };
     const FEES = { "1": 500, "2": 1000 };
     const detail = document.getElementById("step3-detail");
@@ -427,6 +428,13 @@
       if (!link) { note.hidden = false; note.textContent = "Payment links are being set up. Please check back shortly."; return; }
       if (!code) { note.hidden = false; note.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
       window.location.href = link + "?prefilled_email=" + encodeURIComponent(email) + "&client_reference_id=" + encodeURIComponent(code);
+    });
+    const testBtn = document.getElementById("wc-test-pay");
+    if (testBtn) testBtn.addEventListener("click", function () {
+      const code = sessionStorage.getItem("wc-checkout-code");
+      const email = window.__wcEmail || "";
+      if (!code) { note.hidden = false; note.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
+      window.location.href = TEST_LINK + "?prefilled_email=" + encodeURIComponent(email) + "&client_reference_id=" + encodeURIComponent(code);
     });
   })();
 </script>
