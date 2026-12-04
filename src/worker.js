@@ -709,15 +709,15 @@ function timeDigits(ms) {
   return `${get("hour")}${get("minute")}`;
 }
 async function sendCaseEmail(env, row, attachment) {
+  // Mail 3a: thank-you for the payment, with the stamped Agreement PDF.
   const text = [
-    "Your 50% deposit is received. Your White Capsule project is now a case.",
+    "Thank you for your payment. Your 50% deposit is received, and your White Capsule project is now a case.",
     "",
     `Project Case ID: ${row.case_id}`,
     `Tier: ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${row.fee - row.deposit}.00 due on your approval of the draft`,
-    `Your capsule will be delivered at: https://${row.case_id}.keeg.uk`,
-    "",
-    "Next step — send your source documents: reply to this email with the documents attached (PDF, Word, Markdown, or images). The draft delivery will come to this email address.",
     ...(attachment ? ["", "Your Short-Form Service Agreement is attached (Agreement.pdf), stamped with your Project Case ID and your capsule endpoint."] : []),
+    "",
+    "A second email follows with the next steps.",
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
@@ -726,7 +726,38 @@ async function sendCaseEmail(env, row, attachment) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Your White Capsule project — Case ${row.case_id}`, text, ...(attachment ? { attachments: [attachment] } : {}) }),
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Thank you for your payment — Case ${row.case_id}`, text, ...(attachment ? { attachments: [attachment] } : {}) }),
+  });
+  if (!res.ok) throw new Error(`Resend ${res.status}`);
+}
+async function sendMail3b(env, row) {
+  // Mail 3b: provide source documents + pick the view mode (Open / Private).
+  const text = [
+    "Hi,",
+    "",
+    "Your deposit is in and your project is open. Two things from you start the work:",
+    "",
+    "1. Provide your source documents",
+    "Reply to this email with the documents attached — white papers, datasheets, manuals, the material your capsule is built from. We build only from what you provide.",
+    "",
+    "2. How should your audience reach the Capsule? Pick one:",
+    "",
+    "[ ] Open Capsule — a plain address, no key. Anyone can visit it and connect an agent.",
+    "",
+    "[ ] Private Capsule — a long address carrying a secret key. Anyone who has the full address can get in and connect an agent; without it, the capsule stays closed.",
+    "",
+    "Write Open or Private at the top of your reply, with the documents attached. You can change the mode later by writing to us.",
+    "",
+    "Once we have both, we build the draft and write back within a few days.",
+    "",
+    "White Capsule Service",
+    "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
+    "Simon - 619-837-5544",
+  ].join("\n");
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Case ${row.case_id} — provide your source documents, and pick Open or Private`, text }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
@@ -757,7 +788,7 @@ async function checkoutDepositReturn(request, env) {
   if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
   if (sess.payment_status !== "paid") return depositPage("That payment is not complete.", ["No case has been opened. You can return to the checkout and try again."], ref);
   const existing = await db.prepare("SELECT case_id FROM cases WHERE stripe_session = ?").bind(sessionId).first();
-  if (existing) return depositPage("Deposit received.", [`Your Project Case ID is <b>${existing.case_id}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>${existing.case_id}.keeg.uk</b>.`], ref);
+  if (existing) return depositPage("Thank you for your order.", [`Your Project Case ID is <b>${existing.case_id}</b> — a copy is in your email, with your agreement attached.`, "Please close this page now. You don't need this page anymore — all future instructions will be delivered to your registered email."], null);
   const amount = Number(sess.amount_total || 0);
   const LINK_TIERS = { plink_1UikWLB232PhnI4m3rUghfBT: 1, plink_1Uip3WB232PhnI4mWv17evX5: 1, plink_1Uip4kB232PhnI4mQiK8a8Qa: 2 };
   const tier = LINK_TIERS[String(sess.payment_link || "")] || (amount === 25000 ? 1 : amount === 50000 ? 2 : 0);
@@ -774,7 +805,8 @@ async function checkoutDepositReturn(request, env) {
     try { attachment = agreementAttachment({ email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case email still goes out */ }
   }
   try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit }, attachment); } catch { /* the case stands; the ID is on this page */ }
-  return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>https://${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
+  try { await sendMail3b(env, { case_id: caseId, email: incident.email }); } catch { /* mail 3b can be re-sent by hand; the case stands */ }
+  return depositPage("Thank you for your order.", [`Your Project Case ID is <b>${caseId}</b> — a copy is in your email, with your agreement attached.`, "Please close this page now. You don't need this page anymore — all future instructions will be delivered to your registered email."], null);
 }
 
 export default {

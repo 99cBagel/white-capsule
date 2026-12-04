@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <title>White Capsule Service — Order Now</title>
-<meta name="description" content="Open an account, sign the engagement, submit your documents, approve and settle. Four steps to your White Capsule.">
+<meta name="description" content="Open an account, consent to the agreement, pay the deposit. Three steps to open your White Capsule project — everything after arrives by email.">
 <style>
   body{margin:0;background:#fdfcf9;color:#1a1a18;font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.6;font-weight:400}
   main{max-width:960px;margin:0 auto;padding:0 32px 84px;box-sizing:border-box}
@@ -128,17 +128,7 @@
     </div>
     <div class="detail" id="step3-done" hidden>
       <div class="msg">Deposit received — Project Case ID <b id="case-id"></b></div>
-      <div class="msg" style="color:var(--mut);">Your Case ID has been emailed to you. Your capsule will be delivered at <b id="case-url"></b>.</div>
-    </div>
-  </section>
-
-  <section class="band quiet" id="step4">
-    <div class="num">4</div>
-    <div>
-      <div class="kicker">STEP 4</div>
-      <div class="name">Check for a notification in the next few days</div>
-      <div class="one">Approve the draft. Pay the balance. It goes live.</div>
-      <div class="recv">Then SHARE this endpoint: <b><span id="case-addr">https://&lt;project&gt;.keeg.uk</span></b>.</div>
+      <div class="msg" style="color:var(--mut);">Everything from here arrives by email at your registered address.</div>
     </div>
   </section>
 </main>
@@ -393,14 +383,10 @@
       detail.hidden = true;
       doneBox.hidden = false;
       document.getElementById("case-id").textContent = c.case_id;
-      document.getElementById("case-url").textContent = "https://" + c.case_id + ".keeg.uk";
-      document.getElementById("case-addr").textContent = "https://" + c.case_id + ".keeg.uk";
       const recv = document.getElementById("step3-recv");
       if (recv) recv.hidden = true;
       const s3 = document.getElementById("step3");
-      const s4 = document.getElementById("step4");
       if (s3) s3.classList.remove("active");
-      if (s4) { s4.classList.remove("quiet"); s4.classList.add("active"); }
     }
     window.__wcActivateStep3 = function () {
       if (!window.__wcConsented) return;
