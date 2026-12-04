@@ -518,13 +518,13 @@ async function checkoutResume(request, env) {
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
-const AGREEMENT_VERSION = "v8-2026-12-03";
+const AGREEMENT_VERSION = "v9-2026-12-03";
 const AGREEMENT_TITLE = "Short-Form Service Agreement";
 const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a short-form agreement for a single project — one Capsule service, as described below.";
 const AGREEMENT_CLAUSES = [
   ["Service", "The Provider offers an MCP-powered hosting service for product or service information (the \"Capsule\"). The Client engages the Provider to obtain use of the Capsule."],
   ["Pricing", "The fee follows the total pages of the source documents: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before work begins; the balance on the Client's approval of the draft."],
-  ["Delivery", "Delivery is the URL endpoint of the Capsule, in the format <project>.keeg.uk. The Provider hosts the Capsule at that endpoint for 2 years from delivery."],
+  ["Delivery", "Delivery is the URL endpoint of the Capsule, in the format https://<project>.keeg.uk. The Provider hosts the Capsule at that endpoint for 2 years from delivery."],
   ["Limited liability", "Any claim or damage arising from this engagement is limited to the service fees received for the Capsule concerned — the Provider's total liability shall not exceed that amount. The Provider is not liable for indirect or consequential damages, or for decisions or outcomes taken in reliance on the Capsule's content; the Client's only remedy is correction of the content or a refund of that Capsule's fees."],
   ["Client confidentiality", "The Client's documents are the Client's proprietary information, held in confidence. The Provider does not disclose them, does not use them for any other purpose, and does not use them to train models. This duty does not end when the service ends."],
   ["Property and End-of-Service Deletion", "The Provider is the sole owner of the Capsule. The Client has the right to use the Capsule during the term. At the end of the agreement, or at the Client's request, the Provider shall delete the related Capsule. When the service ends, the Provider disposes of everything Capsule-related: the hosting endpoint is taken down, the Capsule is no longer accessible to anyone, and the Capsule data are removed."],
@@ -627,6 +627,19 @@ function base64Encode(bytes) {
   for (let i = 0; i < bytes.length; i += CHUNK) bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
   return btoa(bin);
 }
+function agreementAttachment(row) {
+  const stamp = formatPT(row.consent_at);
+  const stampLines = [
+    `Consented by: ${row.email}`,
+    `Date and time: ${stamp} (Pacific)`,
+    ...(row.consent_tier ? [`Tier: ${row.consent_tier}`] : []),
+    ...(row.case_id ? [`Project Case ID: ${row.case_id}`] : []),
+    ...(row.case_id ? [`Capsule endpoint: https://${row.case_id}.keeg.uk`] : []),
+    `Agreement version: ${AGREEMENT_VERSION}`,
+  ];
+  const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
+  return { filename: "Agreement.pdf", content: base64Encode(pdf) };
+}
 async function sendConsentCopy(env, row) {
   const stamp = formatPT(row.consent_at);
   const stampLines = [
@@ -634,6 +647,7 @@ async function sendConsentCopy(env, row) {
     `Date and time: ${stamp} (Pacific)`,
     ...(row.consent_tier ? [`Tier: ${row.consent_tier}`] : []),
     ...(row.case_id ? [`Project Case ID: ${row.case_id}`] : []),
+    ...(row.case_id ? [`Capsule endpoint: https://${row.case_id}.keeg.uk`] : []),
     `Agreement version: ${AGREEMENT_VERSION}`,
   ];
   const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
@@ -694,15 +708,16 @@ function timeDigits(ms) {
   const get = (t) => (parts.find((x) => x.type === t) || {}).value || "00";
   return `${get("hour")}${get("minute")}`;
 }
-async function sendCaseEmail(env, row) {
+async function sendCaseEmail(env, row, attachment) {
   const text = [
     "Your 50% deposit is received. Your White Capsule project is now a case.",
     "",
     `Project Case ID: ${row.case_id}`,
     `Tier: ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${row.fee - row.deposit}.00 due on your approval of the draft`,
-    `Your capsule will be delivered at: ${row.case_id}.keeg.uk`,
+    `Your capsule will be delivered at: https://${row.case_id}.keeg.uk`,
     "",
     "Next step — send your source documents: reply to this email with the documents attached (PDF, Word, Markdown, or images). The draft delivery will come to this email address.",
+    ...(attachment ? ["", "Your Short-Form Service Agreement is attached (Agreement.pdf), stamped with your Project Case ID and your capsule endpoint."] : []),
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
@@ -711,7 +726,7 @@ async function sendCaseEmail(env, row) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Your White Capsule project — Case ${row.case_id}`, text }),
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Your White Capsule project — Case ${row.case_id}`, text, ...(attachment ? { attachments: [attachment] } : {}) }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
@@ -754,11 +769,12 @@ async function checkoutDepositReturn(request, env) {
   const clash = await db.prepare("SELECT id FROM cases WHERE case_id = ?").bind(caseId).first();
   if (clash) caseId = `${caseId}${incident.id}`;
   await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now).run();
-  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit }); } catch { /* the case stands; the ID is on this page */ }
+  let attachment = null;
   if (incident.consent_at) {
-    try { await sendConsentCopy(env, { email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case stands; the copy can be re-sent */ }
+    try { attachment = agreementAttachment({ email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case email still goes out */ }
   }
-  return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
+  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit }, attachment); } catch { /* the case stands; the ID is on this page */ }
+  return depositPage("Deposit received.", [`Your Project Case ID is <b>${caseId}</b> — it has been emailed to ${incident.email}.`, `Your capsule will be delivered at <b>https://${caseId}.keeg.uk</b>.`, "Next step: reply to the case email with your source documents attached."], ref);
 }
 
 export default {

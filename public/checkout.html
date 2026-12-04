@@ -138,7 +138,7 @@
       <div class="kicker">STEP 4</div>
       <div class="name">Check for a notification in the next few days</div>
       <div class="one">Approve the draft. Pay the balance. It goes live.</div>
-      <div class="recv">Then distribute this endpoint: <b><span id="case-addr">&lt;project&gt;.keeg.uk</span></b>.</div>
+      <div class="recv">Then distribute this endpoint: <b><span id="case-addr">https://&lt;project&gt;.keeg.uk</span></b>.</div>
     </div>
   </section>
 </main>
@@ -392,8 +392,8 @@
       detail.hidden = true;
       doneBox.hidden = false;
       document.getElementById("case-id").textContent = c.case_id;
-      document.getElementById("case-url").textContent = c.case_id + ".keeg.uk";
-      document.getElementById("case-addr").textContent = c.case_id + ".keeg.uk";
+      document.getElementById("case-url").textContent = "https://" + c.case_id + ".keeg.uk";
+      document.getElementById("case-addr").textContent = "https://" + c.case_id + ".keeg.uk";
       const recv = document.getElementById("step3-recv");
       if (recv) recv.hidden = true;
       const s3 = document.getElementById("step3");
