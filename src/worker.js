@@ -518,9 +518,9 @@ async function checkoutResume(request, env) {
 }
 
 // ---- Checkout Step 2: the Sales Engagement + click-consent ----
-const AGREEMENT_VERSION = "v7-2026-12-03";
+const AGREEMENT_VERSION = "v8-2026-12-03";
 const AGREEMENT_TITLE = "Short-Form Service Agreement";
-const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a temporary agreement for a single project — one White Capsule conversion. It starts when the deposit is paid and ends when the final capsule is delivered.";
+const AGREEMENT_INTRO = "Between White Capsule Service (the Provider) and the account holder (the Client). This is a short-form agreement for a single project — one Capsule service, as described below.";
 const AGREEMENT_CLAUSES = [
   ["Service", "The Provider offers an MCP-powered hosting service for product or service information (the \"Capsule\"). The Client engages the Provider to obtain use of the Capsule."],
   ["Pricing", "The fee follows the total pages of the source documents: Tier 1 — under 50 pages, $500; Tier 2 — over 50 pages, $1,000. A 50% deposit is due before work begins; the balance on the Client's approval of the draft."],
