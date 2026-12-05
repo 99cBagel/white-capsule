@@ -726,7 +726,7 @@ async function sendCaseEmail(env, row, attachment) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Thank you for your payment — Case ${row.case_id}`, text, ...(attachment ? { attachments: [attachment] } : {}) }),
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], bcc: ["99.cent.bagel@gmail.com"], subject: `Thank you for your payment — Case ${row.case_id}`, text, ...(attachment ? { attachments: [attachment] } : {}) }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
@@ -757,7 +757,7 @@ async function sendMail3b(env, row) {
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Case ${row.case_id} — provide your source documents, and pick Open or Private`, text }),
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], bcc: ["99.cent.bagel@gmail.com"], subject: `Case ${row.case_id} — provide your source documents, and pick Open or Private`, text }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
