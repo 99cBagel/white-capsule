@@ -715,21 +715,49 @@ async function checkoutConsent(request, env) {
 // writes to it; the checkout recall page paints from it alone.
 const RECORD_COLUMNS = ["email", "code", "step2", "step3", "case_id", "case_key", "step4", "access_endpoint"];
 async function recordCreate(env, incident, request, code) {
-  const db = requireDb(env);
-  await db.prepare(
-    "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, step4, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'NDA-neutral', 'pending', 'pending', ?)"
-  ).bind(incident.id, Date.now(), request.headers.get("cf-connecting-ip") || "", request.headers.get("user-agent") || "", incident.email, code, Date.now()).run();
+  // Best-effort: the ledger never blocks the client flow it records.
+  try {
+    const db = requireDb(env);
+    await db.prepare(
+      "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, step4, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'NDA-neutral', 'pending', 'pending', ?)"
+    ).bind(incident.id, Date.now(), request.headers.get("cf-connecting-ip") || "", request.headers.get("user-agent") || "", incident.email, code, Date.now()).run();
+  } catch { /* the incident stands */ }
 }
 async function recordPatch(env, incidentId, patch) {
-  const db = requireDb(env);
-  const cols = Object.keys(patch).filter((c) => RECORD_COLUMNS.includes(c));
-  if (!cols.length) return;
-  const sql = `UPDATE checkout_records SET ${cols.map((c) => `${c} = ?`).join(", ")}, updated_at = ? WHERE incident_id = ?`;
-  await db.prepare(sql).bind(...cols.map((c) => patch[c]), Date.now(), incidentId).run();
+  try {
+    const db = requireDb(env);
+    const cols = Object.keys(patch).filter((c) => RECORD_COLUMNS.includes(c));
+    if (!cols.length) return;
+    const sql = `UPDATE checkout_records SET ${cols.map((c) => `${c} = ?`).join(", ")}, updated_at = ? WHERE incident_id = ?`;
+    await db.prepare(sql).bind(...cols.map((c) => patch[c]), Date.now(), incidentId).run();
+  } catch { /* the flow that called this stands */ }
 }
 async function recordGet(env, incidentId) {
-  const db = requireDb(env);
-  return db.prepare("SELECT * FROM checkout_records WHERE incident_id = ?").bind(incidentId).first();
+  try {
+    const db = requireDb(env);
+    return await db.prepare("SELECT * FROM checkout_records WHERE incident_id = ?").bind(incidentId).first();
+  } catch { return null; }
+}
+async function recordEnsure(env, incident) {
+  // Self-heal: if a confirmed incident has no record (its confirm ran
+  // while the ledger was unavailable), derive one from the incident
+  // and its case, in the backfill's shape. Note: nda_status 'requested'
+  // derives step2 NDA-neutral on purpose — whether the A1 email went
+  // out is exactly what cannot be proven from that flag.
+  try {
+    const db = requireDb(env);
+    const existing = await recordGet(env, incident.id);
+    if (existing) return existing;
+    const caseRow = await db.prepare("SELECT * FROM cases WHERE incident_id = ?").bind(incident.id).first();
+    const step2 = incident.nda_status === "returned" ? "NDA-completed" : incident.nda_status === "received" ? "NDA-in-Process" : "NDA-neutral";
+    const step3 = incident.consent_tier === 1 ? "agreement-tier1" : incident.consent_tier === 2 ? "agreement-tier2" : "pending";
+    await db.prepare(
+      "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, case_id, case_key, step4, access_endpoint, updated_at) VALUES (?, ?, '', '', ?, ?, ?, ?, ?, NULL, ?, ?, ?)"
+    ).bind(incident.id, incident.confirmed_at || Date.now(), incident.email, incident.project_code || null, step2, step3,
+      caseRow ? caseRow.case_id : null, caseRow ? "deposit-succeeded" : "pending",
+      caseRow ? `https://${caseRow.case_id}.keeg.uk/` : null, Date.now()).run();
+    return recordGet(env, incident.id);
+  } catch { return null; }
 }
 
 // ---- Checkout Step 2 fork: Path A (NDA first, by email) / Path B (sign now) ----
@@ -824,8 +852,19 @@ async function checkoutPath(request, env) {
       .bind(tier || null, await sha256Hex(key), now, row.id).run();
   } else {
     await db.prepare("UPDATE incidents SET path = 'A', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
-    await recordPatch(env, row.id, { step2: "NDA-in-Process" });
-    return json({ ok: true, path: "A", already: true });
+    await recordEnsure(env, row);
+    const rec0 = await recordGet(env, row.id);
+    if (rec0 && rec0.step2 === "NDA-in-Process") {
+      return json({ ok: true, path: "A", already: true });
+    }
+    // The record does not show the NDA mail as sent: the first attempt
+    // died between minting the sticker and sending (or the ledger was
+    // down). Rotate the sticker — the old one only ever existed inside
+    // the unsent operator notice — and fall through to the sends.
+    const key = key128();
+    sticker = stickerUrl(row.id, key);
+    await db.prepare("UPDATE incidents SET nda_status = 'requested', sticker_hash = ?, sticker_issued_at = ? WHERE id = ?")
+      .bind(await sha256Hex(key), now, row.id).run();
   }
   await recordPatch(env, row.id, { step2: "NDA-in-Process" });
   const full = { id: row.id, email: row.email, fork_tier: tier || null };
@@ -1122,7 +1161,8 @@ async function checkoutRecall(request, env) {
   } else {
     return deadEndPage("This link is not valid.");
   }
-  const rec = await recordGet(env, incident.id);
+  let rec = await recordGet(env, incident.id);
+  if (!rec) rec = await recordEnsure(env, incident);
   if (!rec) return deadEndPage("This link is not valid.");
   const tierFromStep3 = rec.step3 === "agreement-tier1" ? 1 : rec.step3 === "agreement-tier2" ? 2 : 0;
   const tier = tierFromStep3 || (caseRow ? caseRow.tier : 0) || incident.consent_tier || 0;
