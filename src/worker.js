@@ -436,7 +436,7 @@ async function hmacHex(secret, msg) {
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg));
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-async function sendCodeEmail(env, email, code) {
+async function sendCodeEmail(env, email, code, cardUrl) {
   const text = [
     "Welcome to White Capsule Service.",
     "",
@@ -444,7 +444,10 @@ async function sendCodeEmail(env, email, code) {
     "",
     code,
     "",
-    "Enter it on the Order Now page to open your account. The code expires in 15 minutes. There is no link to click.",
+    "Enter it on the Order Now page to open your account. The code expires in 15 minutes.",
+    "",
+    `Your checkout card — check the status of your order at any time: ${cardUrl}`,
+    "",
     "This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.",
     "If you did not request this, ignore this email.",
     "",
@@ -456,7 +459,8 @@ async function sendCodeEmail(env, email, code) {
 <p>Welcome to White Capsule Service.</p>
 <p>Your 3-digit confirmation code is:</p>
 <p style="font-size:32px; font-weight:600; letter-spacing:.35em; margin:10px 0;">${code}</p>
-<p>Enter it on the Order Now page to open your account. The code expires in 15 minutes. There is no link to click.</p>
+<p>Enter it on the Order Now page to open your account. The code expires in 15 minutes.</p>
+<p>Your checkout card — check the status of your order at any time: <a href="${cardUrl}">${cardUrl}</a></p>
 <p style="color:#6f6c66; font-size:13px;">This address becomes your delivery and service address: your contract copy, your draft delivery, and all service messages will be sent here.<br>If you did not request this, ignore this email.</p>
 <p style="color:#6f6c66; font-size:13px;">White Capsule Service — Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes<br />Simon - 619-837-5544</p>
 </div>`;
@@ -483,7 +487,12 @@ async function checkoutRegister(request, env) {
   const expires = now + CODE_TTL_MS;
   const info = await db.prepare("INSERT INTO incidents (email, status, token_hash, token_expires, created_at) VALUES (?, 'pending', ?, ?, ?)").bind(email, codeHash, expires, now).run();
   const incidentId = info.meta.last_row_id;
-  try { await sendCodeEmail(env, email, code); }
+  // The checkout card is born with the incident: store only the hash
+  // of the derived card code; the URL goes into the code email.
+  const cardUrl = await cardUrlFor(env, incidentId);
+  const cardCode = cardUrl.split("?c=")[1];
+  await db.prepare("UPDATE incidents SET card_hash = ? WHERE id = ?").bind(await sha256Hex(cardCode), incidentId).run();
+  try { await sendCodeEmail(env, email, code, cardUrl); }
   catch { return json({ ok: false, message: "Could not send the code email. Please try again." }, 502); }
   return json({ ok: true, incident_id: incidentId });
 }
@@ -738,6 +747,16 @@ async function recordGet(env, incidentId) {
     return await db.prepare("SELECT * FROM checkout_records WHERE incident_id = ?").bind(incidentId).first();
   } catch { return null; }
 }
+async function cardUrlFor(env, incidentId) {
+  // The checkout card URL (Simon's rule, 2026-12-06): every client
+  // email carries it, so the client can check the status of their
+  // interest or order at any time. The card code is DERIVED, never
+  // stored: HMAC(RESEND_API_KEY, 'card.<incident_id>'); D1 holds only
+  // its SHA-256 (incidents.card_hash). A card arrival in the recall is
+  // read-only — the session code keeps the live steps.
+  const cardCode = await hmacHex(env.RESEND_API_KEY || "", `card.${incidentId}`);
+  return `https://cap.keeg.uk/checkout?c=${cardCode}`;
+}
 async function recordEnsure(env, incident) {
   // Self-heal: if a confirmed incident has no record (its confirm ran
   // while the ledger was unavailable), derive one from the incident
@@ -776,8 +795,11 @@ async function sendPathAClientEmail(env, row) {
   // Mail A1 (Simon's streamlined text, 2026-12-06): reply with your
   // NDA. No skip/switch option is mentioned — there is none. From is
   // simon@keeg.uk, which routes replies to the operator's Gmail.
+  const cardUrl = await cardUrlFor(env, row.id);
   const text = [
     "You have asked us to sign your NDA. Please reply to this email with the NDA — printable, or an e-sign link. We will sign and reply with the executed copy.",
+    "",
+    `Your checkout card — check the status of your order at any time: ${cardUrl}`,
     "",
     "Simon C.",
     "619-837-5544",
@@ -953,7 +975,9 @@ async function adminRecords(request, env) {
   if (denied) return json({ ok: false, message: denied.message }, denied.status);
   const db = requireDb(env);
   const rows = await db.prepare("SELECT * FROM checkout_records ORDER BY incident_id DESC").all();
-  return json({ ok: true, records: rows.results || [] });
+  const records = [];
+  for (const r of rows.results || []) records.push({ ...r, card_url: await cardUrlFor(env, r.incident_id) });
+  return json({ ok: true, records });
 }
 const ADMIN_ENUMS = {
   step2: ["NDA-neutral", "NDA-in-Process", "NDA-completed"],
@@ -1025,6 +1049,7 @@ function adminPage() {
     { k: "case_key", label: "Case key" },
     { k: "step4", label: "Step 4 · Deposit", options: ["pending", "deposit-succeeded", "deposit-failed"] },
     { k: "access_endpoint", label: "Access endpoint" },
+    { k: "card_url", label: "Checkout card", ro: true },
     { k: "ip", label: "IP", ro: true },
     { k: "user_agent", label: "User agent", ro: true }
   ];
@@ -1144,18 +1169,26 @@ async function checkoutRecall(request, env) {
     }
   } else if (codeParam) {
     incident = await db.prepare("SELECT * FROM incidents WHERE return_hash = ?").bind(await sha256Hex(codeParam)).first();
-    if (!incident || incident.status !== "confirmed") return deadEndPage("This link is not valid.");
-    returnCode = codeParam;
+    let viaCard = false;
+    if (!incident) {
+      // The checkout card code: a read-only arrival. It never wakes a
+      // live step — it only ever shows the status picture.
+      incident = await db.prepare("SELECT * FROM incidents WHERE card_hash = ?").bind(await sha256Hex(codeParam)).first();
+      viaCard = !!incident;
+    }
+    if (!incident || (incident.status !== "confirmed" && !viaCard)) return deadEndPage("This link is not valid.");
+    returnCode = viaCard ? null : codeParam;
     caseRow = await db.prepare("SELECT * FROM cases WHERE incident_id = ?").bind(incident.id).first();
     if (url.searchParams.get("doc") === "agreement" && caseRow && incident.consent_at) {
       const att = agreementAttachment({ email: caseRow.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseRow.case_id });
       const bytes = Uint8Array.from(atob(att.content), (ch) => ch.charCodeAt(0));
       return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="Agreement.pdf"`, "strict-transport-security": HSTS } });
     }
-    // No Step 2 choice yet: this arrival is the first-run continuation,
-    // not a recall — serve the live page; its resume flow picks the
-    // session up from the ?c= code.
-    if (!incident.path) return env.ASSETS.fetch(request);
+    // No Step 2 choice yet: a SESSION arrival is the first-run
+    // continuation, not a recall — serve the live page; its resume
+    // flow picks the session up from the ?c= code. A CARD arrival
+    // always renders the (read-only) status picture, choice or not.
+    if (!incident.path && !viaCard) return env.ASSETS.fetch(request);
   } else {
     return deadEndPage("This link is not valid.");
   }
@@ -1252,8 +1285,9 @@ async function checkoutRecall(request, env) {
       <div class="one">Email registration, confirmed by email. This address is your delivery and service address — everything is sent here.</div>
     </div>
     <div class="detail">
-      <div class="msg">Confirmed — <b>${escHtml(rec.email)}</b></div>
-      <div class="msg" style="color:var(--mut);">Step 1 is complete.</div>
+      ${incident.status === "confirmed" ? `<div class="msg">Confirmed — <b>${escHtml(rec.email)}</b></div>
+      <div class="msg" style="color:var(--mut);">Step 1 is complete.</div>` : `<div class="msg">Registered — <b>${escHtml(rec.email)}</b></div>
+      <div class="msg" style="color:var(--mut);">Step 1 is waiting: enter the 3-digit code from the email on the Order Now page.</div>`}
     </div>
   </section>
 
@@ -1353,6 +1387,7 @@ async function sendCaseEmail(env, row, attachment) {
     `Tier: ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${row.fee - row.deposit}.00 due on your approval of the draft`,
     ...(row.case_url ? [`Your case page — your agreement, deposit and next steps live here: ${row.case_url}`] : []),
     ...(row.via_sticker ? [`Your case page opens from the personal link in the NDA return email — keep it. That same link is the key to your capsule if you choose a Private Capsule; your public capsule address is https://${row.case_id}.keeg.uk.`] : []),
+    ...(row.card_url ? [`Your checkout card — check the status of your order at any time: ${row.card_url}`] : []),
     ...(attachment ? ["", "Your Short-Form Service Agreement is attached (Agreement.pdf), stamped with your Project Case ID and your capsule endpoint."] : []),
     "",
     "A second email follows with the next steps.",
@@ -1387,6 +1422,7 @@ async function sendMail3b(env, row) {
     "Write Open or Private at the top of your reply, with the documents attached. You can change the mode later by writing to us.",
     "",
     "Once we have both, we build the draft and write back within a few days.",
+    ...(row.card_url ? ["", `Your checkout card — check the status of your order at any time: ${row.card_url}`] : []),
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
@@ -1422,7 +1458,7 @@ async function checkoutDepositReturn(request, env) {
   const ref = String(sess.client_reference_id || "");
   const db = requireDb(env);
   const refHash = await sha256Hex(ref);
-  const incident = await db.prepare("SELECT id, email, project_code, consent_at, consent_tier, sticker_hash FROM incidents WHERE return_hash = ?").bind(refHash).first();
+  const incident = await db.prepare("SELECT id, email, project_code, consent_at, consent_tier, sticker_hash, card_hash FROM incidents WHERE return_hash = ?").bind(refHash).first();
   if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
   if (sess.payment_status !== "paid") {
     await recordPatch(env, incident.id, { step4: "deposit-failed" });
@@ -1457,8 +1493,15 @@ async function checkoutDepositReturn(request, env) {
   if (incident.consent_at) {
     try { attachment = agreementAttachment({ email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case email still goes out */ }
   }
-  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit, case_url: caseUrl, via_sticker: synced }, attachment); } catch { /* the case stands; the ID is on this page */ }
-  try { await sendMail3b(env, { case_id: caseId, email: incident.email }); } catch { /* mail 3b can be re-sent by hand; the case stands */ }
+  // Every client email carries the checkout card URL. Legacy
+  // incidents (registered before the card existed) get their
+  // card_hash set here so the link in these emails resolves.
+  const cardUrl = await cardUrlFor(env, incident.id);
+  if (!incident.card_hash) {
+    await db.prepare("UPDATE incidents SET card_hash = ? WHERE id = ?").bind(await sha256Hex(cardUrl.split("?c=")[1]), incident.id).run();
+  }
+  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit, case_url: caseUrl, via_sticker: synced, card_url: cardUrl }, attachment); } catch { /* the case stands; the ID is on this page */ }
+  try { await sendMail3b(env, { case_id: caseId, email: incident.email, card_url: cardUrl }); } catch { /* mail 3b can be re-sent by hand; the case stands */ }
   const doorLine = caseUrl
     ? `Your case page — keep this link, it is your door back to your agreement, deposit and next steps: <a href="${caseUrl}" style="color:#111;">${caseUrl}</a>`
     : `Your case page opens from the personal link in the NDA return email — that same link is the key to your capsule if you choose a Private Capsule. Your public capsule address is <b>https://${caseId}.keeg.uk</b>.`;
