@@ -989,15 +989,22 @@ async function adminUpdate(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
   const denied = adminAuth(env, String(body?.key || ""));
   if (denied) return json({ ok: false, message: denied.message }, denied.status);
-  const field = String(body?.field || "");
-  if (!RECORD_COLUMNS.includes(field)) return json({ ok: false, message: "Field not editable." }, 400);
-  let value = String(body?.value ?? "").trim();
-  if (ADMIN_ENUMS[field] && !ADMIN_ENUMS[field].includes(value)) return json({ ok: false, message: "Value not in the allowed list." }, 400);
-  if ((field === "case_id" || field === "case_key" || field === "access_endpoint") && value === "") value = null;
-  if ((field === "email" || field === "code") && value === "") return json({ ok: false, message: "This field cannot be empty." }, 400);
   const incidentId = Number(body?.incident_id || 0);
   if (!incidentId) return json({ ok: false, message: "Missing record id." }, 400);
-  await recordPatch(env, incidentId, { [field]: value });
+  // Row edit sends every changed field at once in `fields`; the older
+  // single-field shape (field/value) is still accepted.
+  const rawFields = body?.fields && typeof body.fields === "object" ? body.fields : { [String(body?.field || "")]: body?.value };
+  const patch = {};
+  for (const [field, raw] of Object.entries(rawFields)) {
+    if (!RECORD_COLUMNS.includes(field)) return json({ ok: false, message: `Field not editable: ${field}` }, 400);
+    let value = String(raw ?? "").trim();
+    if (ADMIN_ENUMS[field] && !ADMIN_ENUMS[field].includes(value)) return json({ ok: false, message: `Value not in the allowed list: ${field}` }, 400);
+    if ((field === "case_id" || field === "case_key" || field === "access_endpoint") && value === "") value = null;
+    if ((field === "email" || field === "code") && value === "") return json({ ok: false, message: "Email and code cannot be empty." }, 400);
+    patch[field] = value;
+  }
+  if (!Object.keys(patch).length) return json({ ok: false, message: "Nothing to save." }, 400);
+  await recordPatch(env, incidentId, patch);
   return json({ ok: true });
 }
 function adminPage() {
@@ -1014,33 +1021,38 @@ function adminPage() {
   .lead{color:#55554d;max-width:720px}
   .field{background:transparent;border:none;border-bottom:1px solid #e6e4dc;padding:9px 1px;font-size:16px;color:#1a1a18;outline:none;font-family:inherit}
   .action{display:inline-block;margin-top:14px;font:500 14px Inter,sans-serif;padding:10px 20px;border-radius:999px;border:1px solid #1a1a18;color:#fdfcf9;background:#1a1a18;cursor:pointer}
-  .mini{font:500 12px Inter,sans-serif;padding:4px 10px;border-radius:999px;border:1px solid #1a1a18;background:transparent;color:#1a1a18;cursor:pointer;margin-left:6px}
+  .mini{font:500 12px Inter,sans-serif;padding:5px 12px;border-radius:999px;border:1px solid #1a1a18;background:transparent;color:#1a1a18;cursor:pointer;white-space:nowrap}
   .mini.solid{background:#1a1a18;color:#fdfcf9}
   .msg{margin-top:14px;font-size:15px}
   .msg.err{color:#b3261e}
-  table{border-collapse:collapse;width:100%;margin-top:22px;font-size:13px}
+  .scroll{overflow-x:auto;margin-top:22px}
+  table{border-collapse:collapse;width:100%;min-width:1240px;font-size:13px}
   th,td{border-top:1px solid #e6e4dc;padding:8px 10px;text-align:left;vertical-align:top}
-  th{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:#6b6a62;font-weight:500}
+  th{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:#6b6a62;font-weight:500;white-space:nowrap}
   td .v{word-break:break-all}
-  td input,td select{font:inherit;font-size:13px;width:100%;box-sizing:border-box;padding:5px;border:1px solid #c9c7bc;background:#fff}
+  td.nowrap{white-space:nowrap}
+  td.ua .v{display:block;max-width:230px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:normal}
+  td input,td select{font:inherit;font-size:13px;width:100%;min-width:110px;box-sizing:border-box;padding:5px;border:1px solid #c9c7bc;background:#fff}
+  tr.editing td{background:#f6f3ec}
   .ro{color:#6b6a62}
+  .rowbtns{display:flex;gap:6px}
 </style>
 </head>
 <body>
 <main>
   <h1>Maintain Checkout Session Record</h1>
-  <p class="lead">The master of all transactions. Every checkout session record, every field editable in place. The checkout pages paint from these records alone.</p>
+  <p class="lead">The master of all transactions. One [edit] per row opens the whole row; [save] writes every change in it at once, [no save] discards them. The checkout pages paint from these records alone.</p>
   <div id="gate">
     <input class="field" id="admin-key" type="password" placeholder="Admin key" style="width:320px;">
     <button class="action" id="open-btn" type="button">Open →</button>
     <div class="msg" id="gate-msg" hidden></div>
   </div>
   <div class="msg" id="msg" hidden></div>
-  <div id="table-wrap"></div>
+  <div class="scroll" id="table-wrap"></div>
 </main>
 <script>
   var FIELDS = [
-    { k: "created_at", label: "Created", ro: true, fmt: "date" },
+    { k: "created_at", label: "Created", ro: true, fmt: "date", cls: "nowrap" },
     { k: "email", label: "Step 1 · Email" },
     { k: "code", label: "Step 1 · Code" },
     { k: "step2", label: "Step 2 · NDA", options: ["NDA-neutral", "NDA-in-Process", "NDA-completed"] },
@@ -1050,11 +1062,12 @@ function adminPage() {
     { k: "step4", label: "Step 4 · Deposit", options: ["pending", "deposit-succeeded", "deposit-failed"] },
     { k: "access_endpoint", label: "Access endpoint" },
     { k: "card_url", label: "Checkout card", ro: true },
-    { k: "ip", label: "IP", ro: true },
-    { k: "user_agent", label: "User agent", ro: true }
+    { k: "ip", label: "IP", ro: true, cls: "nowrap" },
+    { k: "user_agent", label: "User agent", ro: true, cls: "ua" }
   ];
   var adminKey = "";
   var records = [];
+  var editingId = null;
   function show(el, text, isErr) { el.hidden = false; el.textContent = text; el.className = "msg" + (isErr ? " err" : ""); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function fmtVal(f, v) {
@@ -1067,49 +1080,67 @@ function adminPage() {
     if (!records.length) { wrap.innerHTML = "<p class='msg'>No records yet.</p>"; return; }
     var html = "<table><thead><tr><th>#</th>";
     FIELDS.forEach(function (f) { html += "<th>" + f.label + "</th>"; });
-    html += "</tr></thead><tbody>";
+    html += "<th>Row</th></tr></thead><tbody>";
     records.forEach(function (r) {
-      html += "<tr><td class='ro'>" + r.incident_id + "</td>";
+      var isEd = String(editingId) === String(r.incident_id);
+      html += "<tr" + (isEd ? " class='editing'" : "") + "><td class='ro nowrap'>" + r.incident_id + "</td>";
       FIELDS.forEach(function (f) {
-        html += "<td data-incident='" + r.incident_id + "' data-field='" + f.k + "'>";
-        if (f.ro) { html += "<span class='v ro'>" + esc(fmtVal(f, r[f.k])) + "</span>"; }
-        else { html += "<span class='v'>" + esc(fmtVal(f, r[f.k])) + "</span><button class='mini' data-act='edit'>edit</button>"; }
+        var cls = f.cls ? " class='" + f.cls + "'" : "";
+        var title = f.cls === "ua" && r[f.k] ? " title='" + esc(r[f.k]) + "'" : "";
+        html += "<td" + cls + title + ">";
+        if (isEd && !f.ro) {
+          var cur = r[f.k] == null ? "" : String(r[f.k]);
+          if (f.options) {
+            html += "<select data-field='" + f.k + "'>" + f.options.map(function (o) { return "<option value='" + o + "'" + (o === cur ? " selected" : "") + ">" + o + "</option>"; }).join("") + "</select>";
+          } else {
+            html += "<input type='text' data-field='" + f.k + "' value='" + esc(cur) + "'>";
+          }
+        } else if (f.ro) {
+          html += "<span class='v ro'>" + esc(fmtVal(f, r[f.k])) + "</span>";
+        } else {
+          html += "<span class='v'>" + esc(fmtVal(f, r[f.k])) + "</span>";
+        }
         html += "</td>";
       });
+      if (isEd) {
+        html += "<td><div class='rowbtns'><button class='mini solid' data-act='save' data-id='" + r.incident_id + "'>save</button><button class='mini' data-act='cancel'>no save</button></div></td>";
+      } else {
+        html += "<td><button class='mini' data-act='edit' data-id='" + r.incident_id + "'>edit</button></td>";
+      }
       html += "</tr>";
     });
     html += "</tbody></table>";
     wrap.innerHTML = html;
     wrap.querySelectorAll("button[data-act='edit']").forEach(function (btn) {
-      btn.addEventListener("click", function () { startEdit(btn.parentNode); });
+      btn.addEventListener("click", function () { editingId = btn.getAttribute("data-id"); render(); });
+    });
+    wrap.querySelectorAll("button[data-act='cancel']").forEach(function (btn) {
+      btn.addEventListener("click", function () { editingId = null; render(); });
+    });
+    wrap.querySelectorAll("button[data-act='save']").forEach(function (btn) {
+      btn.addEventListener("click", function () { saveRow(btn); });
     });
   }
-  function startEdit(td) {
-    var incidentId = td.getAttribute("data-incident");
-    var field = td.getAttribute("data-field");
-    var f = FIELDS.filter(function (x) { return x.k === field; })[0];
+  function saveRow(btn) {
+    var incidentId = btn.getAttribute("data-id");
+    var tr = btn.closest("tr");
     var rec = records.filter(function (x) { return String(x.incident_id) === String(incidentId); })[0];
-    var cur = rec[field] == null ? "" : String(rec[field]);
-    var inputHtml;
-    if (f.options) {
-      inputHtml = "<select>" + f.options.map(function (o) { return "<option value='" + o + "'" + (o === cur ? " selected" : "") + ">" + o + "</option>"; }).join("") + "</select>";
-    } else {
-      inputHtml = "<input type='text' value='" + esc(cur) + "'>";
-    }
-    td.innerHTML = inputHtml + "<div style='margin-top:6px;'><button class='mini solid' data-act='save'>save</button><button class='mini' data-act='cancel'>no save</button></div>";
-    var input = td.querySelector("input,select");
-    input.focus();
-    td.querySelector("button[data-act='save']").addEventListener("click", function () { saveEdit(td, incidentId, field, input.value); });
-    td.querySelector("button[data-act='cancel']").addEventListener("click", function () { render(); });
-  }
-  function saveEdit(td, incidentId, field, value) {
+    var fields = {};
+    tr.querySelectorAll("input[data-field],select[data-field]").forEach(function (input) {
+      var k = input.getAttribute("data-field");
+      var v = input.value;
+      var cur = rec[k] == null ? "" : String(rec[k]);
+      if (v !== cur) fields[k] = v;
+    });
     var msg = document.getElementById("msg");
-    fetch("/admin/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: adminKey, incident_id: Number(incidentId), field: field, value: value }) })
+    if (!Object.keys(fields).length) { editingId = null; render(); show(msg, "Record #" + incidentId + " — nothing changed."); return; }
+    fetch("/admin/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: adminKey, incident_id: Number(incidentId), fields: fields }) })
       .then(function (res) { return res.json().catch(function () { return {}; }); })
       .then(function (data) {
         if (data.ok) {
-          records.forEach(function (r) { if (String(r.incident_id) === String(incidentId)) r[field] = value === "" ? null : value; });
-          show(msg, "Saved — record #" + incidentId + ", " + field + ".");
+          Object.keys(fields).forEach(function (k) { rec[k] = fields[k] === "" ? null : fields[k]; });
+          editingId = null;
+          show(msg, "Saved — record #" + incidentId + " (" + Object.keys(fields).join(", ") + ").");
           render();
         } else { show(msg, data.message || "Save failed.", true); }
       })
