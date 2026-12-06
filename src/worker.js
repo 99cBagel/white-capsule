@@ -710,6 +710,28 @@ async function checkoutConsent(request, env) {
   return json({ ok: true, consent_at: now, emailed: false, tier });
 }
 
+// ---- The universal checkout_session_record (plan v3) ----
+// One record per session, created at the 3-digit confirm. Every event
+// writes to it; the checkout recall page paints from it alone.
+const RECORD_COLUMNS = ["email", "code", "step2", "step3", "case_id", "case_key", "step4", "access_endpoint"];
+async function recordCreate(env, incident, request, code) {
+  const db = requireDb(env);
+  await db.prepare(
+    "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, step4, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'NDA-neutral', 'pending', 'pending', ?)"
+  ).bind(incident.id, Date.now(), request.headers.get("cf-connecting-ip") || "", request.headers.get("user-agent") || "", incident.email, code, Date.now()).run();
+}
+async function recordPatch(env, incidentId, patch) {
+  const db = requireDb(env);
+  const cols = Object.keys(patch).filter((c) => RECORD_COLUMNS.includes(c));
+  if (!cols.length) return;
+  const sql = `UPDATE checkout_records SET ${cols.map((c) => `${c} = ?`).join(", ")}, updated_at = ? WHERE incident_id = ?`;
+  await db.prepare(sql).bind(...cols.map((c) => patch[c]), Date.now(), incidentId).run();
+}
+async function recordGet(env, incidentId) {
+  const db = requireDb(env);
+  return db.prepare("SELECT * FROM checkout_records WHERE incident_id = ?").bind(incidentId).first();
+}
+
 // ---- Checkout Step 2 fork: Path A (NDA first, by email) / Path B (sign now) ----
 // Path A is disruptive by design: the client sends their NDA and waits
 // 1–2 days for a signature, so the web flow ENDS at the fork and email
