@@ -129,8 +129,7 @@
     </div>
     <div class="detail" id="fork2-detail" hidden>
       <div class="msg">Check email — reply with the NDA, printable or e-sign link. Service Provider signs and returns the executed copy.</div>
-      <button class="action" id="nda-switch-btn" type="button">Switch — sign the Engagement now instead</button>
-      <div class="msg" id="nda-switch-msg" hidden></div>
+      <div class="msg" style="color:var(--mut);">Please close this page now. The next step arrives by email.</div>
     </div>
   </section>
 
@@ -393,12 +392,15 @@
       s2detail.hidden = false;
     };
     window.__wcActivateStep3 = function () {
+      const s4 = document.getElementById("step4");
       if (window.__wcConsented) { showFork1Done(window.__wcConsentAt, null); return; }
       if (window.__wcPath === "A" && !window.__wcStickerUsed) {
         fork1.hidden = true;
         fork2.hidden = false;
+        if (s4) s4.style.display = "none";
         return;
       }
+      if (s4) s4.style.display = "";
       if (window.__wcPath === "A" && window.__wcStickerUsed) {
         fork2.hidden = true;
         fork1.hidden = false;
@@ -432,26 +434,6 @@
       } catch (e) {
         forkMsg.textContent = "Could not reach the service. Please try again.";
         forkBtn.disabled = false;
-      }
-    });
-    const switchBtn = document.getElementById("nda-switch-btn");
-    const switchMsg = document.getElementById("nda-switch-msg");
-    switchBtn.addEventListener("click", async function () {
-      switchBtn.disabled = true;
-      switchMsg.hidden = false; switchMsg.textContent = "Switching…";
-      try {
-        const data = await postPath("B");
-        if (data.ok) {
-          window.__wcPath = "B";
-          showStep2Done("B");
-          window.__wcActivateStep3();
-        } else {
-          switchMsg.textContent = data.message || "Something went wrong. Please try again.";
-          switchBtn.disabled = false;
-        }
-      } catch (e) {
-        switchMsg.textContent = "Could not reach the service. Please try again.";
-        switchBtn.disabled = false;
       }
     });
     box.addEventListener("change", gate);
