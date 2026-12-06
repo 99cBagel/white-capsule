@@ -726,11 +726,11 @@ async function sendPathAClientEmail(env, row, switchUrl) {
   const text = [
     "You chose to start with your NDA. Your order continues by email from here — you do not need the order page while the NDA is with us.",
     "",
-    "Reply to this email with your NDA — a printable copy, or a link to your e-signature page. We sign it and return the executed copy; signing may take 1–2 business days.",
+    "Reply to this email with the NDA — a printable copy, or a link to an e-signature page. The Service Provider signs and returns the executed copy; signing may take 1–2 business days.",
     "",
     "The return email carries your personal order link. Click it to come back to your order page and sign the Engagement — your account and tier are already saved.",
     "",
-    `Changed your mind? Sign the Engagement now instead: ${switchUrl}`,
+    `To skip the NDA and sign the Engagement now instead: ${switchUrl}`,
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
