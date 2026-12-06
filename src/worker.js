@@ -1007,6 +1007,23 @@ async function adminUpdate(request, env) {
   await recordPatch(env, incidentId, patch);
   return json({ ok: true });
 }
+async function adminDelete(request, env) {
+  // [delete row]: removes the whole session — the record, its case
+  // (if any), and the incident itself — so nothing can resurrect the
+  // record (the recall self-heal derives records from incidents).
+  // Irreversible; the page confirms before calling.
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false }, 400); }
+  const denied = adminAuth(env, String(body?.key || ""));
+  if (denied) return json({ ok: false, message: denied.message }, denied.status);
+  const incidentId = Number(body?.incident_id || 0);
+  if (!incidentId) return json({ ok: false, message: "Missing record id." }, 400);
+  const db = requireDb(env);
+  await db.prepare("DELETE FROM cases WHERE incident_id = ?").bind(incidentId).run();
+  await db.prepare("DELETE FROM checkout_records WHERE incident_id = ?").bind(incidentId).run();
+  await db.prepare("DELETE FROM incidents WHERE id = ?").bind(incidentId).run();
+  return json({ ok: true });
+}
 function adminPage() {
   const html = `<!DOCTYPE html>
 <html lang="en">
@@ -1036,6 +1053,7 @@ function adminPage() {
   tr.editing td{background:#f6f3ec}
   .ro{color:#6b6a62}
   .rowbtns{display:flex;gap:6px}
+  .mini.danger{border-color:#b3261e;color:#b3261e}
 </style>
 </head>
 <body>
@@ -1105,7 +1123,7 @@ function adminPage() {
       if (isEd) {
         html += "<td><div class='rowbtns'><button class='mini solid' data-act='save' data-id='" + r.incident_id + "'>save</button><button class='mini' data-act='cancel'>no save</button></div></td>";
       } else {
-        html += "<td><button class='mini' data-act='edit' data-id='" + r.incident_id + "'>edit</button></td>";
+        html += "<td><div class='rowbtns'><button class='mini' data-act='edit' data-id='" + r.incident_id + "'>edit</button><button class='mini danger' data-act='del' data-id='" + r.incident_id + "'>delete row</button></div></td>";
       }
       html += "</tr>";
     });
@@ -1120,6 +1138,27 @@ function adminPage() {
     wrap.querySelectorAll("button[data-act='save']").forEach(function (btn) {
       btn.addEventListener("click", function () { saveRow(btn); });
     });
+    wrap.querySelectorAll("button[data-act='del']").forEach(function (btn) {
+      btn.addEventListener("click", function () { deleteRow(btn); });
+    });
+  }
+  function deleteRow(btn) {
+    var incidentId = btn.getAttribute("data-id");
+    var rec = records.filter(function (x) { return String(x.incident_id) === String(incidentId); })[0];
+    var label = "record #" + incidentId + " (" + (rec ? (rec.email || "") : "") + (rec && rec.case_id ? ", case " + rec.case_id : "") + ")";
+    if (!confirm("Delete " + label + " and its whole session? This cannot be undone.")) return;
+    var msg = document.getElementById("msg");
+    fetch("/admin/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: adminKey, incident_id: Number(incidentId) }) })
+      .then(function (res) { return res.json().catch(function () { return {}; }); })
+      .then(function (data) {
+        if (data.ok) {
+          records = records.filter(function (x) { return String(x.incident_id) !== String(incidentId); });
+          if (String(editingId) === String(incidentId)) editingId = null;
+          show(msg, "Deleted — " + label + ".");
+          render();
+        } else { show(msg, data.message || "Delete failed.", true); }
+      })
+      .catch(function () { show(msg, "Could not reach the service. Nothing was deleted.", true); });
   }
   function saveRow(btn) {
     var incidentId = btn.getAttribute("data-id");
@@ -1665,6 +1704,11 @@ export default {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
       try { return await adminUpdate(request, env); }
       catch (error) { return json({ ok: false, message: `Update failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/admin/delete") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await adminDelete(request, env); }
+      catch (error) { return json({ ok: false, message: `Delete failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/checkout/deposit-return") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
