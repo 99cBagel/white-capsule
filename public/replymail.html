@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<title>White Capsule Service — Reply Mail</title>
+<meta name="description" content="Operator console: send mail on a White Capsule case. The case key is required to send.">
+<style>
+  body{margin:0;background:#fdfcf9;color:#1a1a18;font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.6;font-weight:400}
+  main{max-width:960px;margin:0 auto;padding:0 32px 84px;box-sizing:border-box}
+  .hd{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:28px 0 8px}
+  .lg{font-weight:600;color:#1a1a18;text-decoration:none}
+  .nv{display:flex;gap:28px}
+  .nv a{color:#6b6a62;text-decoration:none;font-size:14px;padding:6px 0;border-bottom:1.5px solid transparent}
+  h1{font-size:32px;font-weight:500;margin:36px 0 6px}
+  .lead{color:#55554d;max-width:640px}
+  .k{font-size:13px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:#6b6a62;margin:26px 0 4px}
+  .field{width:100%;max-width:620px;background:transparent;border:none;border-bottom:1px solid #e6e4dc;padding:10px 1px;font-size:17px;color:#1a1a18;outline:none;font-family:inherit;display:block}
+  .field:focus{border-bottom-color:#1a1a18}
+  textarea.field{border:1px solid #e6e4dc;padding:12px;font-size:16px;line-height:1.6;max-width:760px}
+  .action{display:inline-block;margin-top:20px;font:500 15px Inter,sans-serif;padding:12px 22px;border-radius:999px;border:1px solid #1a1a18;color:#fdfcf9;background:#1a1a18;cursor:pointer;text-decoration:none}
+  .action.ghost{background:transparent;color:#1a1a18}
+  .action[disabled]{opacity:.45;cursor:default}
+  .msg{margin-top:16px;font-size:16px;line-height:1.6;max-width:780px}
+  .msg.err{color:#b3261e}
+  @media (max-width:700px){ main{padding:0 16px 56px} }
+</style>
+</head>
+<body>
+<main>
+  <div class="hd"><a class="lg" href="/">White Capsule Service</a><nav class="nv"><a href="/">Home</a><a href="/demo">Demo</a><a href="/pricing">Pricing</a><a href="/checkout">Order Now</a><a href="/contact">Contact</a></nav></div>
+
+  <h1>Reply Mail</h1>
+  <p class="lead">Send mail on a case, from White Capsule Service &lt;simon@keeg.uk&gt;. The case key is the lock — nothing sends without it.</p>
+
+  <div class="k">Case + key</div>
+  <div style="display:flex; gap:14px; flex-wrap:wrap; max-width:760px;">
+    <input class="field" id="case-id" placeholder="Case ID (e.g. cb974)" style="max-width:180px;">
+    <input class="field" id="case-key" placeholder="Case key" style="max-width:420px; flex:1;">
+  </div>
+  <button class="action ghost" id="lookup-btn" type="button">Check case →</button>
+  <div class="msg" id="lookup-msg" hidden></div>
+
+  <div class="k">Subject</div>
+  <input class="field" id="subject" placeholder="Subject" style="max-width:760px;">
+
+  <div class="k">Message body</div>
+  <textarea class="field" id="body" rows="9" placeholder="Your message. The service signature and the case ID are added automatically."></textarea>
+
+  <div class="k">Attachment</div>
+  <input type="file" id="attachment" style="font:400 15px Inter,sans-serif;">
+  <div class="msg" style="color:#6b6a62; font-size:14px;">Up to 10 MB.</div>
+
+  <div style="margin-top:12px; display:flex; gap:14px; flex-wrap:wrap;">
+    <button class="action ghost" id="test-btn" type="button">Send test email</button>
+    <button class="action" id="send-btn" type="button">Send to registered</button>
+  </div>
+  <div class="msg" id="send-msg" hidden></div>
+  <div class="msg" style="color:#6b6a62; font-size:14px;">Test goes to 99.cent.bagel@gmail.com with the subject prefixed [TEST]. Registered goes to the case's email, shown by Check case.</div>
+</main>
+
+<script>
+  const caseIdEl = document.getElementById("case-id");
+  const keyEl = document.getElementById("case-key");
+  const lookupBtn = document.getElementById("lookup-btn");
+  const lookupMsg = document.getElementById("lookup-msg");
+  const sendMsg = document.getElementById("send-msg");
+  let registeredEmail = null;
+
+  function show(el, text, isErr) {
+    el.hidden = false;
+    el.textContent = text;
+    el.className = "msg" + (isErr ? " err" : "");
+  }
+
+  lookupBtn.addEventListener("click", async () => {
+    const case_id = caseIdEl.value.trim();
+    const key = keyEl.value.trim();
+    if (!case_id || !key) { show(lookupMsg, "Enter the case ID and its key.", true); return; }
+    lookupBtn.disabled = true;
+    show(lookupMsg, "Checking…");
+    try {
+      const res = await fetch("/replymail/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ case_id, key })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        registeredEmail = data.email;
+        show(lookupMsg, "Case " + data.case_id + " · Tier " + data.tier + " · registered email: " + data.email);
+      } else {
+        registeredEmail = null;
+        show(lookupMsg, data.message || "Case or key not recognized.", true);
+      }
+    } catch (e) {
+      show(lookupMsg, "Could not reach the service. Please try again.", true);
+    }
+    lookupBtn.disabled = false;
+  });
+
+  async function doSend(mode) {
+    const case_id = caseIdEl.value.trim();
+    const key = keyEl.value.trim();
+    const subject = document.getElementById("subject").value.trim();
+    const body = document.getElementById("body").value.trim();
+    if (!case_id || !key) { show(sendMsg, "Enter the case ID and its key first.", true); return; }
+    if (!subject || !body) { show(sendMsg, "Subject and message are required.", true); return; }
+    if (mode === "registered" && !registeredEmail) { show(sendMsg, "Use Check case first, so you see the registered email before sending.", true); return; }
+    const btn = mode === "registered" ? document.getElementById("send-btn") : document.getElementById("test-btn");
+    btn.disabled = true;
+    show(sendMsg, "Sending…");
+    try {
+      const form = new FormData();
+      form.append("case_id", case_id);
+      form.append("key", key);
+      form.append("mode", mode);
+      form.append("subject", subject);
+      form.append("body", body);
+      const file = document.getElementById("attachment").files[0];
+      if (file) form.append("attachment", file);
+      const res = await fetch("/replymail/send", { method: "POST", body: form });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        show(sendMsg, (mode === "test" ? "Test sent to " : "Sent to ") + data.sent_to + ".");
+      } else {
+        show(sendMsg, data.message || "Something went wrong. Nothing was sent.", true);
+      }
+    } catch (e) {
+      show(sendMsg, "Could not reach the service. Nothing was sent.", true);
+    }
+    btn.disabled = false;
+  }
+  document.getElementById("test-btn").addEventListener("click", () => doSend("test"));
+  document.getElementById("send-btn").addEventListener("click", () => doSend("registered"));
+</script>
+</body>
+</html>

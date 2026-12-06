@@ -726,7 +726,7 @@ async function sendPathAClientEmail(env, row, switchUrl) {
   const text = [
     "You chose to start with your NDA. Your order continues by email from here — you do not need the order page while the NDA is with us.",
     "",
-    "Reply to this email with your NDA attached. We sign it and return it to this address; signing may take 1–2 business days.",
+    "Reply to this email with your NDA — a printable copy, or a link to your e-signature page. We sign it and return the executed copy; signing may take 1–2 business days.",
     "",
     "The return email carries your personal order link. Click it to come back to your order page and sign the Engagement — your account and tier are already saved.",
     "",
@@ -775,7 +775,9 @@ async function checkoutPath(request, env) {
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
   const path = body?.path === "A" ? "A" : body?.path === "B" ? "B" : null;
   const tier = Number(body?.tier || 0);
-  if (!path || (tier !== 1 && tier !== 2)) return json({ ok: false, message: "Select your tier first." }, 400);
+  // Tier is optional at the fork (Step 2 is now the choice alone; the
+  // tier is picked inside Fork 1 and recorded at consent).
+  if (!path || (tier !== 0 && tier !== 1 && tier !== 2)) return json({ ok: false, message: "Something went wrong. Please try again." }, 400);
   const db = requireDb(env);
   const codeHash = await sha256Hex(String(body?.code || ""));
   const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, path, sticker_hash FROM incidents WHERE return_hash = ?").bind(codeHash).first();
@@ -783,7 +785,7 @@ async function checkoutPath(request, env) {
   if (row.consent_at) return json({ ok: false, message: "The Engagement is already signed for this account." }, 400);
   const now = Date.now();
   if (path === "B") {
-    await db.prepare("UPDATE incidents SET path = 'B', fork_tier = ? WHERE id = ?").bind(tier, row.id).run();
+    await db.prepare("UPDATE incidents SET path = 'B', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
     return json({ ok: true, path: "B" });
   }
   // Path A: mint the sticker once; re-picking A keeps the same sticker
@@ -793,12 +795,12 @@ async function checkoutPath(request, env) {
     const key = key128();
     sticker = stickerUrl(row.id, key);
     await db.prepare("UPDATE incidents SET path = 'A', nda_status = 'requested', fork_tier = ?, sticker_hash = ?, sticker_issued_at = ? WHERE id = ?")
-      .bind(tier, await sha256Hex(key), now, row.id).run();
+      .bind(tier || null, await sha256Hex(key), now, row.id).run();
   } else {
-    await db.prepare("UPDATE incidents SET path = 'A', fork_tier = ? WHERE id = ?").bind(tier, row.id).run();
+    await db.prepare("UPDATE incidents SET path = 'A', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
     return json({ ok: true, path: "A", already: true });
   }
-  const full = { id: row.id, email: row.email, fork_tier: tier };
+  const full = { id: row.id, email: row.email, fork_tier: tier || null };
   const switchToken = await hmacHex(env.RESEND_API_KEY || "", `switch.${row.id}`);
   const switchUrl = `https://cap.keeg.uk/checkout/switch?i=${row.id}&t=${switchToken}`;
   const markToken = await hmacHex(env.RESEND_API_KEY || "", `nda.${row.id}`);
@@ -873,6 +875,83 @@ async function checkoutNdaMark(request, env) {
   await db.prepare("UPDATE incidents SET nda_status = ? WHERE id = ?").bind(st, id).run();
   return deadEndPage(`Marked: NDA ${st} — incident #${row.id} (${row.email}).`);
 }
+// ---- /replymail: the operator's case-mail console ----
+// A public page guarded by the case key (128-bit, hash only in D1):
+// no key, no send — it can never become an open relay. Two sends:
+// test (to the operator's own Gmail) and registered (to the case's
+// email). Every attempt, sent or refused, is logged in mail_log.
+async function replyMailCase(db, caseId, key) {
+  if (!caseId || !key) return null;
+  const row = await db.prepare("SELECT case_id, email, tier, case_key_hash FROM cases WHERE case_id = ?").bind(caseId).first();
+  if (!row || !row.case_key_hash) return null;
+  return (await sha256Hex(key)) === row.case_key_hash ? row : null;
+}
+async function replyMailBlocked(db, ip) {
+  const since = Date.now() - 60 * 60 * 1000;
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM mail_log WHERE ip = ? AND status = 'failed_auth' AND created_at > ?").bind(ip, since).first();
+  return (row?.n || 0) >= 10;
+}
+async function replyMailLog(db, fields) {
+  try {
+    await db.prepare("INSERT INTO mail_log (case_id, to_email, subject, test, status, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(fields.case_id || null, fields.to_email || null, fields.subject || null, fields.test ? 1 : 0, fields.status, fields.ip || "", Date.now()).run();
+  } catch { /* logging never blocks the console */ }
+}
+async function replyMailLookup(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false }, 400); }
+  const db = requireDb(env);
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  if (await replyMailBlocked(db, ip)) return json({ ok: false, message: "Too many failed attempts. Try again later." }, 429);
+  const row = await replyMailCase(db, String(body?.case_id || "").trim(), String(body?.key || "").trim());
+  if (!row) {
+    await replyMailLog(db, { case_id: String(body?.case_id || ""), status: "failed_auth", ip });
+    return json({ ok: false, message: "Case or key not recognized." }, 401);
+  }
+  return json({ ok: true, case_id: row.case_id, email: row.email, tier: row.tier });
+}
+async function replyMailSend(request, env) {
+  const db = requireDb(env);
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  if (await replyMailBlocked(db, ip)) return json({ ok: false, message: "Too many failed attempts. Try again later." }, 429);
+  let form;
+  try { form = await request.formData(); } catch { return json({ ok: false, message: "Bad form." }, 400); }
+  const caseId = String(form.get("case_id") || "").trim();
+  const key = String(form.get("key") || "").trim();
+  const mode = String(form.get("mode") || "") === "registered" ? "registered" : "test";
+  const subject = String(form.get("subject") || "").trim();
+  const text = String(form.get("body") || "").trim();
+  if (!subject || !text) return json({ ok: false, message: "Subject and message are required." }, 400);
+  const row = await replyMailCase(db, caseId, key);
+  if (!row) {
+    await replyMailLog(db, { case_id: caseId, status: "failed_auth", ip });
+    return json({ ok: false, message: "Case or key not recognized." }, 401);
+  }
+  const attachments = [];
+  const file = form.get("attachment");
+  if (file && typeof file === "object" && file.size > 0) {
+    if (file.size > 10 * 1024 * 1024) return json({ ok: false, message: "Attachment is over the 10 MB limit." }, 400);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    attachments.push({ filename: file.name || "attachment", content: btoa(bin) });
+  }
+  const to = mode === "registered" ? row.email : OPERATOR_EMAIL;
+  const finalSubject = mode === "test" ? `[TEST] ${subject}` : subject;
+  const fullText = `${text}\n\n—\nWhite Capsule Service\nTurning White Papers into Agent-Ready Knowledge and Engineering Sandboxes\nSimon - 619-837-5544\nCase ${row.case_id}`;
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [to], subject: finalSubject, text: fullText, ...(attachments.length ? { attachments } : {}) }),
+  });
+  if (!res.ok) {
+    await replyMailLog(db, { case_id: row.case_id, to_email: to, subject: finalSubject, test: mode === "test", status: "send_failed", ip });
+    return json({ ok: false, message: "The mail service refused the send. Nothing was sent." }, 502);
+  }
+  await replyMailLog(db, { case_id: row.case_id, to_email: to, subject: finalSubject, test: mode === "test", status: "sent", ip });
+  return json({ ok: true, sent_to: to, mode });
+}
+
 async function checkoutCasePage(request, env) {
   // GET /checkout?key=<caseKey> — the client's case page, the durable
   // door printed on the thank-you page and Mail 3a. Hash-only lookup.
@@ -1127,6 +1206,16 @@ export default {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
       try { return await checkoutNdaMark(request, env); }
       catch (error) { return deadEndPage("Something went wrong. Write to simon@keeg.uk."); }
+    }
+    if (url.pathname === "/replymail/lookup") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await replyMailLookup(request, env); }
+      catch (error) { return json({ ok: false, message: `Lookup failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/replymail/send") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await replyMailSend(request, env); }
+      catch (error) { return json({ ok: false, message: `Send failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/checkout/deposit-return") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);

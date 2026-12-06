@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <title>White Capsule Service — Order Now</title>
-<meta name="description" content="Open an account, consent to the agreement, pay the deposit. Three steps to open your White Capsule project — everything after arrives by email.">
+<meta name="description" content="Open an account, choose NDA or not, sign the Engagement, pay the deposit. Everything after arrives by email.">
 <style>
   body{margin:0;background:#fdfcf9;color:#1a1a18;font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.6;font-weight:400}
   main{max-width:960px;margin:0 auto;padding:0 32px 84px;box-sizing:border-box}
@@ -82,10 +82,33 @@
     <div class="num">2</div>
     <div>
       <div class="kicker">STEP 2</div>
-      <div class="name">Sign the Engagement</div>
-      <div class="one">Select your tier — the agreement shows its pricing — then sign now, or send your NDA first.</div>
+      <div class="name">NDA or not</div>
+      <div class="one">Two ways to proceed — straight to the Engagement, or your NDA first.</div>
     </div>
     <div class="detail" id="step2-detail" hidden>
+      <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
+        <input type="radio" name="wpath" value="B" checked style="margin-right:8px;">Sign the Engagement directly
+      </label>
+      <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
+        <input type="radio" name="wpath" value="A" style="margin-right:8px;">NDA first — we send our NDA, you sign and return it, then we sign the Engagement
+      </label>
+      <button class="action" id="fork-btn" type="button">Continue →</button>
+      <div class="msg" id="fork-msg" hidden></div>
+    </div>
+    <div class="detail" id="step2-done" hidden>
+      <div class="msg">Your choice — <b id="step2-choice"></b></div>
+      <div class="msg" style="color:var(--mut);">Step 2 is complete. Continue to Step 3.</div>
+    </div>
+  </section>
+
+  <section class="band quiet" id="step3">
+    <div class="num">3</div>
+    <div>
+      <div class="kicker">STEP 3</div>
+      <div class="name">Continue</div>
+      <div class="one">Follows the choice you made in Step 2.</div>
+    </div>
+    <div class="detail" id="fork1-detail" hidden>
       <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
         <input type="radio" name="wtier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
       </label>
@@ -94,50 +117,34 @@
       </label>
       <div id="agreement-box" style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;">Select your tier above — the agreement will show its pricing.</div>
       <div id="nda-received-note" class="msg" hidden style="margin-top:18px;">Your signed NDA is back with you — you can sign the Engagement now.</div>
-      <div id="fork-box" style="margin-top:26px;">
-        <div style="font-size:16px; font-weight:500;">How do you want to proceed?</div>
-        <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
-          <input type="radio" name="wpath" value="B" checked style="margin-right:8px;">Sign the Engagement now
-        </label>
-        <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
-          <input type="radio" name="wpath" value="A" style="margin-right:8px;">NDA first — we send our NDA, you sign and return it, then we sign the Engagement
-        </label>
-      </div>
-      <div id="pathb-area">
-        <label style="display:block; margin-top:22px; font-size:16px; cursor:pointer;">
-          <input type="checkbox" id="consent-box" style="margin-right:8px;">I consent to the above agreement.
-        </label>
-        <button class="action" id="consent-btn" type="button" disabled>Continue →</button>
-        <div class="msg" id="consent-msg" hidden></div>
-      </div>
-      <div id="patha-area" hidden>
-        <div class="msg" style="margin-top:18px;">With NDA first, your order continues by email — signing may take 1–2 business days, and there is nothing to wait on here.</div>
-        <button class="action" id="patha-btn" type="button">Proceed with NDA →</button>
-        <div class="msg" id="patha-msg" hidden></div>
-      </div>
+      <label style="display:block; margin-top:22px; font-size:16px; cursor:pointer;">
+        <input type="checkbox" id="consent-box" style="margin-right:8px;">I consent to the above agreement.
+      </label>
+      <button class="action" id="consent-btn" type="button" disabled>Continue →</button>
+      <div class="msg" id="consent-msg" hidden></div>
     </div>
-    <div class="detail" id="step2-nda-wait" hidden>
-      <div class="msg">NDA first — your order continues by email. We have emailed you the next step: reply with your NDA attached. When the signed copy comes back to you, it carries your personal link back to this page.</div>
+    <div class="detail" id="fork1-done" hidden>
+      <div class="msg">Consented — <span id="consent-when"></span></div>
+      <div class="msg" id="consent-copy-line" style="color:var(--mut);">Step 3 is complete. Continue to Step 4.</div>
+    </div>
+    <div class="detail" id="fork2-detail" hidden>
+      <div class="msg">Check your email — reply with your NDA, printable or e-sign link. We sign and return the executed copy.</div>
       <button class="action" id="nda-switch-btn" type="button">Switch — sign the Engagement now instead</button>
       <div class="msg" id="nda-switch-msg" hidden></div>
     </div>
-    <div class="detail" id="step2-done" hidden>
-      <div class="msg">Consented — <span id="consent-when"></span></div>
-      <div class="msg" id="consent-copy-line" style="color:var(--mut);">Step 2 is complete. Continue to Step 3.</div>
-    </div>
   </section>
 
-  <section class="band quiet" id="step3">
-    <div class="num">3</div>
+  <section class="band quiet" id="step4">
+    <div class="num">4</div>
     <div>
-      <div class="kicker">STEP 3</div>
+      <div class="kicker">STEP 4</div>
       <div class="name">Submit &amp; Deposit</div>
       <div class="one">The 50% deposit for your tier, by card.</div>
-      <div class="recv" id="step3-recv">You receive — <b>your service agreement copy and receipt, with instructions to provide your input</b> <span id="wc-test-pay" style="cursor:pointer;font-size:13px;opacity:.45;margin-left:4px">&#128138;</span></div>
+      <div class="recv" id="step4-recv">You receive — <b>your service agreement copy and receipt, with instructions to provide your input</b> <span id="wc-test-pay" style="cursor:pointer;font-size:13px;opacity:.45;margin-left:4px">&#128138;</span></div>
     </div>
-    <div class="detail" id="step3-detail" hidden>
-      <div class="msg" id="step3-summary" hidden></div>
-      <div id="step3-tierpick" hidden>
+    <div class="detail" id="step4-detail" hidden>
+      <div class="msg" id="step4-summary" hidden></div>
+      <div id="step4-tierpick" hidden>
         <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
           <input type="radio" name="tier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
         </label>
@@ -148,7 +155,7 @@
       <button class="action" id="deposit-btn" type="button" disabled>Make 50% Deposit now →</button>
       <div class="msg" id="deposit-note" hidden></div>
     </div>
-    <div class="detail" id="step3-done" hidden>
+    <div class="detail" id="step4-done" hidden>
       <div class="msg">Deposit received — Project Case ID <b id="case-id"></b></div>
       <div class="msg" style="color:var(--mut);">Everything from here arrives by email at your registered address.</div>
     </div>
@@ -235,8 +242,6 @@
   });
 </script>
 
-
-
 <script>
   // Return flow: after the email link confirms the account, the return
   // page hands this tab a one-time code (BroadcastChannel, localStorage
@@ -261,6 +266,7 @@
       if (s2) { s2.classList.remove("quiet"); s2.classList.add("active"); }
       if (window.__wcActivateStep2) window.__wcActivateStep2();
       if (window.__wcActivateStep3) window.__wcActivateStep3();
+      if (window.__wcActivateStep4) window.__wcActivateStep4();
     }
     window.__wcShowConfirmed = showConfirmed;
   async function resumeWith(code) {
@@ -305,15 +311,24 @@
 </script>
 
 <script>
-  // Step 2: click-consent to the Sales Engagement.
+  // Step 2 (the fork: NDA or not) + Step 3 (the fork's two panels).
   (function () {
-    const detail = document.getElementById("step2-detail");
-    const doneBox = document.getElementById("step2-done");
+    const s2detail = document.getElementById("step2-detail");
+    const s2done = document.getElementById("step2-done");
+    const forkBtn = document.getElementById("fork-btn");
+    const forkMsg = document.getElementById("fork-msg");
+    const fork1 = document.getElementById("fork1-detail");
+    const fork1done = document.getElementById("fork1-done");
+    const fork2 = document.getElementById("fork2-detail");
     const box = document.getElementById("consent-box");
-    const btn = document.getElementById("consent-btn");
-    const msg = document.getElementById("consent-msg");
+    const cbtn = document.getElementById("consent-btn");
+    const cmsg = document.getElementById("consent-msg");
+    let selPath = "B";
     let selTier = null;
-    function gate() { btn.disabled = !(box.checked && selTier); }
+    document.querySelectorAll('input[name="wpath"]').forEach(function (r) {
+      r.addEventListener("change", function () { selPath = r.value; });
+    });
+    function gate() { cbtn.disabled = !(box.checked && selTier); }
     document.querySelectorAll('input[name="wtier"]').forEach(function (r) {
       r.addEventListener("change", function () {
         selTier = Number(r.value);
@@ -321,7 +336,6 @@
         gate();
       });
     });
-
     async function loadAgreement(tier) {
       try {
         const res = await fetch("/checkout/agreement?tier=" + tier);
@@ -342,74 +356,95 @@
       try { return new Date(ts).toLocaleString("en-US", { timeZone: "America/Los_Angeles", dateStyle: "medium", timeStyle: "short" }); }
       catch (e) { return new Date(ts).toLocaleString(); }
     }
-    function showStep2Done(ts, emailed) {
-      window.__wcConsented = true;
-      detail.hidden = true;
-      doneBox.hidden = false;
-      document.getElementById("consent-when").textContent = fmtWhen(ts);
-      const recv = document.getElementById("step2-recv");
-      if (recv) recv.hidden = true;
-      const line = document.getElementById("consent-copy-line");
-      if (emailed === true) line.textContent = "Step 2 is complete. A copy has been emailed to you. Continue to Step 3.";
-      else if (emailed === false) line.textContent = "Step 2 is complete. Your consent is recorded. Continue to Step 3.";
+    function showStep2Done(path) {
+      s2detail.hidden = true;
+      s2done.hidden = false;
+      document.getElementById("step2-choice").textContent = path === "A" ? "NDA first" : "Sign the Engagement directly";
       const s2 = document.getElementById("step2");
       const s3 = document.getElementById("step3");
       if (s2) s2.classList.remove("active");
       if (s3) { s3.classList.remove("quiet"); s3.classList.add("active"); }
-      if (window.__wcActivateStep3) window.__wcActivateStep3();
     }
-    const waitBox = document.getElementById("step2-nda-wait");
-    const pathbArea = document.getElementById("pathb-area");
-    const pathaArea = document.getElementById("patha-area");
-    const pathaBtn = document.getElementById("patha-btn");
-    const pathaMsg = document.getElementById("patha-msg");
-    const switchBtn = document.getElementById("nda-switch-btn");
-    const switchMsg = document.getElementById("nda-switch-msg");
-    let selPath = "B";
-    document.querySelectorAll('input[name="wpath"]').forEach(function (r) {
-      r.addEventListener("change", function () {
-        selPath = r.value;
-        pathbArea.hidden = selPath !== "B";
-        pathaArea.hidden = selPath !== "A";
-      });
-    });
+    function showFork1Done(ts, emailed) {
+      window.__wcConsented = true;
+      fork1.hidden = true;
+      fork1done.hidden = false;
+      document.getElementById("consent-when").textContent = fmtWhen(ts);
+      const line = document.getElementById("consent-copy-line");
+      if (emailed === true) line.textContent = "Step 3 is complete. A copy has been emailed to you. Continue to Step 4.";
+      else if (emailed === false) line.textContent = "Step 3 is complete. Your consent is recorded. Continue to Step 4.";
+      const s3 = document.getElementById("step3");
+      const s4 = document.getElementById("step4");
+      if (s3) s3.classList.remove("active");
+      if (s4) { s4.classList.remove("quiet"); s4.classList.add("active"); }
+      if (window.__wcActivateStep4) window.__wcActivateStep4();
+    }
     async function postPath(path) {
       const code = sessionStorage.getItem("wc-checkout-code");
       const res = await fetch("/checkout/path", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, path, tier: selTier || window.__wcForkTier || window.__wcTier })
+        body: JSON.stringify({ code, path })
       });
       return res.json().catch(() => ({}));
     }
-    if (pathaBtn) pathaBtn.addEventListener("click", async function () {
-      if (!selTier) { pathaMsg.hidden = false; pathaMsg.textContent = "Select your tier first — the Engagement is written for your tier."; return; }
-      pathaBtn.disabled = true;
-      pathaMsg.hidden = false; pathaMsg.textContent = "Saving…";
+    window.__wcActivateStep2 = function () {
+      if (window.__wcConsented || window.__wcPath) { showStep2Done(window.__wcPath || "B"); return; }
+      s2detail.hidden = false;
+    };
+    window.__wcActivateStep3 = function () {
+      if (window.__wcConsented) { showFork1Done(window.__wcConsentAt, null); return; }
+      if (window.__wcPath === "A" && !window.__wcStickerUsed) {
+        fork1.hidden = true;
+        fork2.hidden = false;
+        return;
+      }
+      if (window.__wcPath === "A" && window.__wcStickerUsed) {
+        fork2.hidden = true;
+        fork1.hidden = false;
+        document.getElementById("nda-received-note").hidden = false;
+        if (window.__wcForkTier && !selTier) {
+          const radio = document.querySelector('input[name="wtier"][value="' + window.__wcForkTier + '"]');
+          if (radio) { radio.checked = true; selTier = Number(radio.value); loadAgreement(selTier); gate(); }
+        }
+        return;
+      }
+      if (window.__wcPath === "B") {
+        fork2.hidden = true;
+        fork1.hidden = false;
+      }
+    };
+    forkBtn.addEventListener("click", async function () {
+      const code = sessionStorage.getItem("wc-checkout-code");
+      if (!code) { forkMsg.hidden = false; forkMsg.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
+      forkBtn.disabled = true;
+      forkMsg.hidden = false; forkMsg.textContent = "Saving…";
       try {
-        const data = await postPath("A");
+        const data = await postPath(selPath);
         if (data.ok) {
-          window.__wcPath = "A";
-          detail.hidden = true;
-          waitBox.hidden = false;
+          window.__wcPath = selPath;
+          showStep2Done(selPath);
+          window.__wcActivateStep3();
         } else {
-          pathaMsg.textContent = data.message || "Something went wrong. Please try again.";
-          pathaBtn.disabled = false;
+          forkMsg.textContent = data.message || "Something went wrong. Please try again.";
+          forkBtn.disabled = false;
         }
       } catch (e) {
-        pathaMsg.textContent = "Could not reach the service. Please try again.";
-        pathaBtn.disabled = false;
+        forkMsg.textContent = "Could not reach the service. Please try again.";
+        forkBtn.disabled = false;
       }
     });
-    if (switchBtn) switchBtn.addEventListener("click", async function () {
+    const switchBtn = document.getElementById("nda-switch-btn");
+    const switchMsg = document.getElementById("nda-switch-msg");
+    switchBtn.addEventListener("click", async function () {
       switchBtn.disabled = true;
       switchMsg.hidden = false; switchMsg.textContent = "Switching…";
       try {
         const data = await postPath("B");
         if (data.ok) {
           window.__wcPath = "B";
-          waitBox.hidden = true;
-          window.__wcActivateStep2();
+          showStep2Done("B");
+          window.__wcActivateStep3();
         } else {
           switchMsg.textContent = data.message || "Something went wrong. Please try again.";
           switchBtn.disabled = false;
@@ -419,34 +454,12 @@
         switchBtn.disabled = false;
       }
     });
-    window.__wcActivateStep2 = function () {
-      if (window.__wcConsented) { showStep2Done(window.__wcConsentAt, null); return; }
-      if (window.__wcPath === "A" && !window.__wcStickerUsed) {
-        detail.hidden = true;
-        waitBox.hidden = false;
-        return;
-      }
-      detail.hidden = false;
-      if (window.__wcForkTier && !selTier) {
-        const radio = document.querySelector('input[name="wtier"][value="' + window.__wcForkTier + '"]');
-        if (radio) {
-          radio.checked = true;
-          selTier = Number(radio.value);
-          loadAgreement(selTier);
-          gate();
-        }
-      }
-      if (window.__wcPath === "A" && window.__wcStickerUsed) {
-        document.getElementById("nda-received-note").hidden = false;
-        document.getElementById("fork-box").hidden = true;
-      }
-    };
     box.addEventListener("change", gate);
-    btn.addEventListener("click", async function () {
+    cbtn.addEventListener("click", async function () {
       const code = sessionStorage.getItem("wc-checkout-code");
-      if (!code) { msg.hidden = false; msg.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
-      btn.disabled = true;
-      msg.hidden = false; msg.textContent = "Recording your consent…";
+      if (!code) { cmsg.hidden = false; cmsg.textContent = "Your session could not be verified. Please use the link in your confirmation email."; return; }
+      cbtn.disabled = true;
+      cmsg.hidden = false; cmsg.textContent = "Recording your consent…";
       try {
         const res = await fetch("/checkout/consent", {
           method: "POST",
@@ -454,24 +467,24 @@
           body: JSON.stringify({ code, agree: true, tier: selTier })
         });
         const data = await res.json().catch(() => ({}));
-        if (res.ok && data.ok) { window.__wcTier = data.tier || selTier; showStep2Done(data.consent_at, data.emailed); }
-        else { msg.textContent = data.message || "Something went wrong. Please try again."; btn.disabled = false; }
+        if (res.ok && data.ok) { window.__wcTier = data.tier || selTier; showFork1Done(data.consent_at, data.emailed); }
+        else { cmsg.textContent = data.message || "Something went wrong. Please try again."; cbtn.disabled = false; }
       } catch (e) {
-        msg.textContent = "Could not reach the service. Please try again.";
-        btn.disabled = false;
+        cmsg.textContent = "Could not reach the service. Please try again.";
+        cbtn.disabled = false;
       }
     });
   })();
 </script>
 
 <script>
-  // Step 3: tier pick + Stripe deposit (Payment Links, prefilled). FILL IN the two links.
+  // Step 4: tier summary + Stripe deposit (Payment Links, prefilled).
   (function () {
     const TEST_LINK = "https://buy.stripe.com/6oU14m9atb2O82r7wTc7u00";
     const TIER_LINKS = { "1": "https://buy.stripe.com/9B6aEWcmFc6SdmL9F1c7u01", "2": "https://buy.stripe.com/14A00i9at3Am5Uj9F1c7u02" };
     const FEES = { "1": 500, "2": 1000 };
-    const detail = document.getElementById("step3-detail");
-    const doneBox = document.getElementById("step3-done");
+    const detail = document.getElementById("step4-detail");
+    const doneBox = document.getElementById("step4-done");
     const btn = document.getElementById("deposit-btn");
     const note = document.getElementById("deposit-note");
     let tier = null;
@@ -484,21 +497,21 @@
         btn.disabled = false;
       });
     });
-    function showStep3Done(c) {
+    function showStep4Done(c) {
       detail.hidden = true;
       doneBox.hidden = false;
       document.getElementById("case-id").textContent = c.case_id;
-      const recv = document.getElementById("step3-recv");
+      const recv = document.getElementById("step4-recv");
       if (recv) recv.hidden = true;
-      const s3 = document.getElementById("step3");
-      if (s3) s3.classList.remove("active");
+      const s4 = document.getElementById("step4");
+      if (s4) s4.classList.remove("active");
     }
-    window.__wcActivateStep3 = function () {
+    window.__wcActivateStep4 = function () {
       if (!window.__wcConsented) return;
-      if (window.__wcCase) { showStep3Done(window.__wcCase); return; }
+      if (window.__wcCase) { showStep4Done(window.__wcCase); return; }
       detail.hidden = false;
-      const summary = document.getElementById("step3-summary");
-      const picker = document.getElementById("step3-tierpick");
+      const summary = document.getElementById("step4-summary");
+      const picker = document.getElementById("step4-tierpick");
       if (window.__wcTier) {
         tier = String(window.__wcTier);
         const fee = FEES[tier];
