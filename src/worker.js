@@ -1112,7 +1112,7 @@ async function checkoutRecall(request, env) {
     await db.prepare("UPDATE incidents SET return_expires = ? WHERE id = ?").bind(Date.now() + RETURN_TTL_MS, incident.id).run();
   }
   const mark = (on) => (on ? "[x]" : "[]");
-  const ndaLine = `${mark(rec.step2 !== "NDA-neutral")} NDA first — Client sends the NDA; Service Provider returns it executed. Then the Engagement${rec.step2 !== "NDA-neutral" ? ` (status: ${esc(rec.step2)})` : ""}`;
+  const ndaLine = `${mark(rec.step2 !== "NDA-neutral")} NDA first — Client sends the NDA; Service Provider returns it executed. Then the Engagement${rec.step2 !== "NDA-neutral" ? ` (status: ${escHtml(rec.step2)})` : ""}`;
   const directLine = `${mark(rec.step2 === "NDA-neutral")} Sign the Engagement directly`;
   const agreement = tier ? agreementFor(tier) : null;
   const fee = tier === 1 ? 500 : tier === 2 ? 1000 : 0;
@@ -1120,9 +1120,9 @@ async function checkoutRecall(request, env) {
   const step3Readonly = `
       <div class="msg">${mark(tier === 1)} Tier 1 — source documents under 50 pages — <b>$500</b></div>
       <div class="msg">${mark(tier === 2)} Tier 2 — source documents over 50 pages — <b>$1,000</b></div>
-      ${agreement ? `<div style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;"><div style="font-size:17px; font-weight:500; margin-bottom:4px;">${esc(agreement.title)}</div><div style="color:var(--mut);">${esc(agreement.intro)}</div></div>` : ""}
+      ${agreement ? `<div style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;"><div style="font-size:17px; font-weight:500; margin-bottom:4px;">${escHtml(agreement.title)}</div><div style="color:var(--mut);">${escHtml(agreement.intro)}</div></div>` : ""}
       <div class="msg" style="margin-top:18px;">${mark(consented)} I consent to the above agreement.${consented ? " (checked)" : ""}</div>
-      ${caseRow ? `<div class="msg">Project Case ID — <b>${esc(caseRow.case_id)}</b>${docKey ? ` · <a href="/checkout?key=${encodeURIComponent(docKey)}&doc=agreement" style="color:#111;">Agreement.pdf</a>` : ""}</div>` : ""}
+      ${caseRow ? `<div class="msg">Project Case ID — <b>${escHtml(caseRow.case_id)}</b>${docKey ? ` · <a href="/checkout?key=${encodeURIComponent(docKey)}&doc=agreement" style="color:#111;">Agreement.pdf</a>` : ""}</div>` : ""}
       ${rec.step2 === "NDA-in-Process" && rec.step3 === "pending" ? `<div class="msg" style="color:var(--mut);">Please close this page now. The next step arrives by email.</div>` : ""}`;
   const step3Live = `
       <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
@@ -1140,13 +1140,13 @@ async function checkoutRecall(request, env) {
       <div class="msg" id="rc-msg" hidden></div>`;
   const stripeLinks = { 1: "https://buy.stripe.com/9B6aEWcmFc6SdmL9F1c7u01", 2: "https://buy.stripe.com/14A00i9at3Am5Uj9F1c7u02" };
   const step4Body = caseRow
-    ? `<div class="msg">Deposit received — Project Case ID <b>${esc(caseRow.case_id)}</b></div>
-      <div class="msg">Access endpoint: <b>${esc(rec.access_endpoint || `https://${caseRow.case_id}.keeg.uk/`)}</b></div>
+    ? `<div class="msg">Deposit received — Project Case ID <b>${escHtml(caseRow.case_id)}</b></div>
+      <div class="msg">Access endpoint: <b>${escHtml(rec.access_endpoint || `https://${caseRow.case_id}.keeg.uk/`)}</b></div>
       <div class="msg" style="color:var(--mut);">Everything from here arrives by email at your registered address.</div>`
     : liveStep4
       ? `<div class="msg">Tier ${tier} — deposit due now: <b>$${(fee / 2).toFixed(2)}</b> (50% of $${fee.toFixed(2)}).</div>
       <a class="action" href="${stripeLinks[tier]}?prefilled_email=${encodeURIComponent(rec.email)}&client_reference_id=${encodeURIComponent(returnCode)}">Make 50% Deposit now →</a>`
-      : `<div class="msg">Deposit — (status: ${esc(rec.step4)})</div>`;
+      : `<div class="msg">Deposit — (status: ${escHtml(rec.step4)})</div>`;
   const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1191,7 +1191,7 @@ async function checkoutRecall(request, env) {
       <div class="one">Email registration, confirmed by email. This address is your delivery and service address — everything is sent here.</div>
     </div>
     <div class="detail">
-      <div class="msg">Confirmed — <b>${esc(rec.email)}</b></div>
+      <div class="msg">Confirmed — <b>${escHtml(rec.email)}</b></div>
       <div class="msg" style="color:var(--mut);">Step 1 is complete.</div>
     </div>
   </section>
