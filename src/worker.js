@@ -509,6 +509,8 @@ async function checkoutVerify(request, env) {
   // The typed code is kept as the incident's project code: it becomes
   // the digit part of the Project Case ID when the deposit is paid.
   await db.prepare("UPDATE incidents SET status = 'confirmed', confirmed_at = ?, token_hash = NULL, project_code = ?, return_hash = ?, return_expires = ? WHERE id = ?").bind(now, code, sessionHash, now + RETURN_TTL_MS, incidentId).run();
+  // The universal record is born at the confirm (meta + step 1).
+  try { await recordCreate(env, { id: incidentId, email: row.email }, request, code); } catch { /* the incident stands */ }
   return json({ ok: true, email: row.email, incident_id: incidentId, code: sessionCode, consented: false, consent_at: null, case: null });
 }
 const RETURN_TTL_MS = 60 * 60 * 1000;
@@ -702,6 +704,7 @@ async function checkoutConsent(request, env) {
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ua = (request.headers.get("user-agent") || "").slice(0, 300);
   await db.prepare("UPDATE incidents SET consent_at = ?, consent_ip = ?, consent_ua = ?, consent_version = ?, consent_tier = ? WHERE id = ?").bind(now, ip, ua, AGREEMENT_VERSION, tier, row.id).run();
+  await recordPatch(env, row.id, { step3: `agreement-tier${tier}` });
   // The agreement copy (PDF) is sent after Step 3, once the deposit opens
   // the case, so the PDF can carry the Project Case ID.
   return json({ ok: true, consent_at: now, emailed: false, tier });
@@ -786,6 +789,7 @@ async function checkoutPath(request, env) {
   const now = Date.now();
   if (path === "B") {
     await db.prepare("UPDATE incidents SET path = 'B', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
+    await recordPatch(env, row.id, { step2: "NDA-neutral" });
     return json({ ok: true, path: "B" });
   }
   // Path A: mint the sticker once; re-picking A keeps the same sticker
@@ -798,8 +802,10 @@ async function checkoutPath(request, env) {
       .bind(tier || null, await sha256Hex(key), now, row.id).run();
   } else {
     await db.prepare("UPDATE incidents SET path = 'A', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
+    await recordPatch(env, row.id, { step2: "NDA-in-Process" });
     return json({ ok: true, path: "A", already: true });
   }
+  await recordPatch(env, row.id, { step2: "NDA-in-Process" });
   const full = { id: row.id, email: row.email, fork_tier: tier || null };
   const switchToken = await hmacHex(env.RESEND_API_KEY || "", `switch.${row.id}`);
   const switchUrl = `https://cap.keeg.uk/checkout/switch?i=${row.id}&t=${switchToken}`;
@@ -860,6 +866,7 @@ async function checkoutSwitch(request, env) {
   const sessionCode = randomToken();
   await db.prepare("UPDATE incidents SET path = 'B', return_hash = ?, return_expires = ? WHERE id = ?")
     .bind(await sha256Hex(sessionCode), now + RETURN_TTL_MS, id).run();
+  await recordPatch(env, id, { step2: "NDA-neutral" });
   return new Response(null, { status: 302, headers: { location: `https://cap.keeg.uk/checkout?c=${sessionCode}`, "strict-transport-security": HSTS } });
 }
 async function checkoutNdaMark(request, env) {
@@ -873,108 +880,394 @@ async function checkoutNdaMark(request, env) {
   const row = await db.prepare("SELECT id, email FROM incidents WHERE id = ?").bind(id).first();
   if (!row) return deadEndPage("This link is not valid.");
   await db.prepare("UPDATE incidents SET nda_status = ? WHERE id = ?").bind(st, id).run();
+  await recordPatch(env, id, { step2: st === "returned" ? "NDA-completed" : "NDA-in-Process" });
   return deadEndPage(`Marked: NDA ${st} — incident #${row.id} (${row.email}).`);
 }
-// ---- /replymail: the operator's case-mail console ----
-// A public page guarded by the case key (128-bit, hash only in D1):
-// no key, no send — it can never become an open relay. Two sends:
-// test (to the operator's own Gmail) and registered (to the case's
-// email). Every attempt, sent or refused, is logged in mail_log.
-async function replyMailCase(db, caseId, key) {
-  if (!caseId || !key) return null;
-  const row = await db.prepare("SELECT case_id, email, tier, case_key_hash FROM cases WHERE case_id = ?").bind(caseId).first();
-  if (!row || !row.case_key_hash) return null;
-  return (await sha256Hex(key)) === row.case_key_hash ? row : null;
+// ---- /admin: Maintain Checkout Session Record (plan v3) ----
+// The master of all transactions: one table of checkout_records,
+// every field editable in place [edit / save / no save]. Gated by
+// the ADMIN_KEY Worker secret (set by the operator in the dashboard).
+function adminAuth(env, key) {
+  if (!env.ADMIN_KEY) return { status: 503, message: "ADMIN_KEY is not set on the Worker yet. Add it under Workers → white-capsule → Settings → Variables and Secrets." };
+  if (!key || key !== env.ADMIN_KEY) return { status: 401, message: "Admin key not recognized." };
+  return null;
 }
-async function replyMailBlocked(db, ip) {
-  const since = Date.now() - 60 * 60 * 1000;
-  const row = await db.prepare("SELECT COUNT(*) AS n FROM mail_log WHERE ip = ? AND status = 'failed_auth' AND created_at > ?").bind(ip, since).first();
-  return (row?.n || 0) >= 10;
-}
-async function replyMailLog(db, fields) {
-  try {
-    await db.prepare("INSERT INTO mail_log (case_id, to_email, subject, test, status, ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(fields.case_id || null, fields.to_email || null, fields.subject || null, fields.test ? 1 : 0, fields.status, fields.ip || "", Date.now()).run();
-  } catch { /* logging never blocks the console */ }
-}
-async function replyMailLookup(request, env) {
+async function adminRecords(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
+  const denied = adminAuth(env, String(body?.key || ""));
+  if (denied) return json({ ok: false, message: denied.message }, denied.status);
   const db = requireDb(env);
-  const ip = request.headers.get("cf-connecting-ip") || "";
-  if (await replyMailBlocked(db, ip)) return json({ ok: false, message: "Too many failed attempts. Try again later." }, 429);
-  const row = await replyMailCase(db, String(body?.case_id || "").trim(), String(body?.key || "").trim());
-  if (!row) {
-    await replyMailLog(db, { case_id: String(body?.case_id || ""), status: "failed_auth", ip });
-    return json({ ok: false, message: "Case or key not recognized." }, 401);
-  }
-  return json({ ok: true, case_id: row.case_id, email: row.email, tier: row.tier });
+  const rows = await db.prepare("SELECT * FROM checkout_records ORDER BY incident_id DESC").all();
+  return json({ ok: true, records: rows.results || [] });
 }
-async function replyMailSend(request, env) {
-  const db = requireDb(env);
-  const ip = request.headers.get("cf-connecting-ip") || "";
-  if (await replyMailBlocked(db, ip)) return json({ ok: false, message: "Too many failed attempts. Try again later." }, 429);
-  let form;
-  try { form = await request.formData(); } catch { return json({ ok: false, message: "Bad form." }, 400); }
-  const caseId = String(form.get("case_id") || "").trim();
-  const key = String(form.get("key") || "").trim();
-  const mode = String(form.get("mode") || "") === "registered" ? "registered" : "test";
-  const subject = String(form.get("subject") || "").trim();
-  const text = String(form.get("body") || "").trim();
-  if (!subject || !text) return json({ ok: false, message: "Subject and message are required." }, 400);
-  const row = await replyMailCase(db, caseId, key);
-  if (!row) {
-    await replyMailLog(db, { case_id: caseId, status: "failed_auth", ip });
-    return json({ ok: false, message: "Case or key not recognized." }, 401);
+const ADMIN_ENUMS = {
+  step2: ["NDA-neutral", "NDA-in-Process", "NDA-completed"],
+  step3: ["pending", "agreement-tier1", "agreement-tier2"],
+  step4: ["pending", "deposit-succeeded", "deposit-failed"],
+};
+async function adminUpdate(request, env) {
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false }, 400); }
+  const denied = adminAuth(env, String(body?.key || ""));
+  if (denied) return json({ ok: false, message: denied.message }, denied.status);
+  const field = String(body?.field || "");
+  if (!RECORD_COLUMNS.includes(field)) return json({ ok: false, message: "Field not editable." }, 400);
+  let value = String(body?.value ?? "").trim();
+  if (ADMIN_ENUMS[field] && !ADMIN_ENUMS[field].includes(value)) return json({ ok: false, message: "Value not in the allowed list." }, 400);
+  if ((field === "case_id" || field === "case_key" || field === "access_endpoint") && value === "") value = null;
+  if ((field === "email" || field === "code") && value === "") return json({ ok: false, message: "This field cannot be empty." }, 400);
+  const incidentId = Number(body?.incident_id || 0);
+  if (!incidentId) return json({ ok: false, message: "Missing record id." }, 400);
+  await recordPatch(env, incidentId, { [field]: value });
+  return json({ ok: true });
+}
+function adminPage() {
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>White Capsule Service — Maintain Checkout Session Record</title>
+<style>
+  body{margin:0;background:#fdfcf9;color:#1a1a18;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5}
+  main{max-width:1280px;margin:0 auto;padding:0 24px 84px;box-sizing:border-box}
+  h1{font-size:26px;font-weight:500;margin:36px 0 6px}
+  .lead{color:#55554d;max-width:720px}
+  .field{background:transparent;border:none;border-bottom:1px solid #e6e4dc;padding:9px 1px;font-size:16px;color:#1a1a18;outline:none;font-family:inherit}
+  .action{display:inline-block;margin-top:14px;font:500 14px Inter,sans-serif;padding:10px 20px;border-radius:999px;border:1px solid #1a1a18;color:#fdfcf9;background:#1a1a18;cursor:pointer}
+  .mini{font:500 12px Inter,sans-serif;padding:4px 10px;border-radius:999px;border:1px solid #1a1a18;background:transparent;color:#1a1a18;cursor:pointer;margin-left:6px}
+  .mini.solid{background:#1a1a18;color:#fdfcf9}
+  .msg{margin-top:14px;font-size:15px}
+  .msg.err{color:#b3261e}
+  table{border-collapse:collapse;width:100%;margin-top:22px;font-size:13px}
+  th,td{border-top:1px solid #e6e4dc;padding:8px 10px;text-align:left;vertical-align:top}
+  th{font-size:11px;letter-spacing:.07em;text-transform:uppercase;color:#6b6a62;font-weight:500}
+  td .v{word-break:break-all}
+  td input,td select{font:inherit;font-size:13px;width:100%;box-sizing:border-box;padding:5px;border:1px solid #c9c7bc;background:#fff}
+  .ro{color:#6b6a62}
+</style>
+</head>
+<body>
+<main>
+  <h1>Maintain Checkout Session Record</h1>
+  <p class="lead">The master of all transactions. Every checkout session record, every field editable in place. The checkout pages paint from these records alone.</p>
+  <div id="gate">
+    <input class="field" id="admin-key" type="password" placeholder="Admin key" style="width:320px;">
+    <button class="action" id="open-btn" type="button">Open →</button>
+    <div class="msg" id="gate-msg" hidden></div>
+  </div>
+  <div class="msg" id="msg" hidden></div>
+  <div id="table-wrap"></div>
+</main>
+<script>
+  var FIELDS = [
+    { k: "created_at", label: "Created", ro: true, fmt: "date" },
+    { k: "email", label: "Step 1 · Email" },
+    { k: "code", label: "Step 1 · Code" },
+    { k: "step2", label: "Step 2 · NDA", options: ["NDA-neutral", "NDA-in-Process", "NDA-completed"] },
+    { k: "step3", label: "Step 3", options: ["pending", "agreement-tier1", "agreement-tier2"] },
+    { k: "case_id", label: "Case ID" },
+    { k: "case_key", label: "Case key" },
+    { k: "step4", label: "Step 4 · Deposit", options: ["pending", "deposit-succeeded", "deposit-failed"] },
+    { k: "access_endpoint", label: "Access endpoint" },
+    { k: "ip", label: "IP", ro: true },
+    { k: "user_agent", label: "User agent", ro: true }
+  ];
+  var adminKey = "";
+  var records = [];
+  function show(el, text, isErr) { el.hidden = false; el.textContent = text; el.className = "msg" + (isErr ? " err" : ""); }
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function fmtVal(f, v) {
+    if (v == null || v === "") return "—";
+    if (f.fmt === "date") { try { return new Date(v).toLocaleString("en-US", { timeZone: "America/Los_Angeles" }); } catch (e) { return String(v); } }
+    return String(v);
   }
-  const attachments = [];
-  const file = form.get("attachment");
-  if (file && typeof file === "object" && file.size > 0) {
-    if (file.size > 10 * 1024 * 1024) return json({ ok: false, message: "Attachment is over the 10 MB limit." }, 400);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-    attachments.push({ filename: file.name || "attachment", content: btoa(bin) });
+  function render() {
+    var wrap = document.getElementById("table-wrap");
+    if (!records.length) { wrap.innerHTML = "<p class='msg'>No records yet.</p>"; return; }
+    var html = "<table><thead><tr><th>#</th>";
+    FIELDS.forEach(function (f) { html += "<th>" + f.label + "</th>"; });
+    html += "</tr></thead><tbody>";
+    records.forEach(function (r) {
+      html += "<tr><td class='ro'>" + r.incident_id + "</td>";
+      FIELDS.forEach(function (f) {
+        html += "<td data-incident='" + r.incident_id + "' data-field='" + f.k + "'>";
+        if (f.ro) { html += "<span class='v ro'>" + esc(fmtVal(f, r[f.k])) + "</span>"; }
+        else { html += "<span class='v'>" + esc(fmtVal(f, r[f.k])) + "</span><button class='mini' data-act='edit'>edit</button>"; }
+        html += "</td>";
+      });
+      html += "</tr>";
+    });
+    html += "</tbody></table>";
+    wrap.innerHTML = html;
+    wrap.querySelectorAll("button[data-act='edit']").forEach(function (btn) {
+      btn.addEventListener("click", function () { startEdit(btn.parentNode); });
+    });
   }
-  const to = mode === "registered" ? row.email : OPERATOR_EMAIL;
-  const finalSubject = mode === "test" ? `[TEST] ${subject}` : subject;
-  const fullText = `${text}\n\n—\nWhite Capsule Service\nTurning White Papers into Agent-Ready Knowledge and Engineering Sandboxes\nSimon - 619-837-5544\nCase ${row.case_id}`;
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [to], subject: finalSubject, text: fullText, ...(attachments.length ? { attachments } : {}) }),
+  function startEdit(td) {
+    var incidentId = td.getAttribute("data-incident");
+    var field = td.getAttribute("data-field");
+    var f = FIELDS.filter(function (x) { return x.k === field; })[0];
+    var rec = records.filter(function (x) { return String(x.incident_id) === String(incidentId); })[0];
+    var cur = rec[field] == null ? "" : String(rec[field]);
+    var inputHtml;
+    if (f.options) {
+      inputHtml = "<select>" + f.options.map(function (o) { return "<option value='" + o + "'" + (o === cur ? " selected" : "") + ">" + o + "</option>"; }).join("") + "</select>";
+    } else {
+      inputHtml = "<input type='text' value='" + esc(cur) + "'>";
+    }
+    td.innerHTML = inputHtml + "<div style='margin-top:6px;'><button class='mini solid' data-act='save'>save</button><button class='mini' data-act='cancel'>no save</button></div>";
+    var input = td.querySelector("input,select");
+    input.focus();
+    td.querySelector("button[data-act='save']").addEventListener("click", function () { saveEdit(td, incidentId, field, input.value); });
+    td.querySelector("button[data-act='cancel']").addEventListener("click", function () { render(); });
+  }
+  function saveEdit(td, incidentId, field, value) {
+    var msg = document.getElementById("msg");
+    fetch("/admin/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: adminKey, incident_id: Number(incidentId), field: field, value: value }) })
+      .then(function (res) { return res.json().catch(function () { return {}; }); })
+      .then(function (data) {
+        if (data.ok) {
+          records.forEach(function (r) { if (String(r.incident_id) === String(incidentId)) r[field] = value === "" ? null : value; });
+          show(msg, "Saved — record #" + incidentId + ", " + field + ".");
+          render();
+        } else { show(msg, data.message || "Save failed.", true); }
+      })
+      .catch(function () { show(msg, "Could not reach the service. Nothing was saved.", true); });
+  }
+  document.getElementById("open-btn").addEventListener("click", function () {
+    adminKey = document.getElementById("admin-key").value.trim();
+    var gmsg = document.getElementById("gate-msg");
+    if (!adminKey) { show(gmsg, "Enter the admin key.", true); return; }
+    show(gmsg, "Loading…");
+    fetch("/admin/records", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: adminKey }) })
+      .then(function (res) { return res.json().catch(function () { return {}; }); })
+      .then(function (data) {
+        if (data.ok) {
+          records = data.records;
+          document.getElementById("gate").hidden = true;
+          try { sessionStorage.setItem("wc-admin-key", adminKey); } catch (e) {}
+          render();
+        } else { show(gmsg, data.message || "Could not open the records.", true); }
+      })
+      .catch(function () { show(gmsg, "Could not reach the service.", true); });
   });
-  if (!res.ok) {
-    await replyMailLog(db, { case_id: row.case_id, to_email: to, subject: finalSubject, test: mode === "test", status: "send_failed", ip });
-    return json({ ok: false, message: "The mail service refused the send. Nothing was sent." }, 502);
-  }
-  await replyMailLog(db, { case_id: row.case_id, to_email: to, subject: finalSubject, test: mode === "test", status: "sent", ip });
-  return json({ ok: true, sent_to: to, mode });
+  (function () {
+    try {
+      var saved = sessionStorage.getItem("wc-admin-key");
+      if (saved) { document.getElementById("admin-key").value = saved; document.getElementById("open-btn").click(); }
+    } catch (e) {}
+  })();
+</script>
+</body>
+</html>`;
+  return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "strict-transport-security": HSTS } });
 }
 
-async function checkoutCasePage(request, env) {
-  // GET /checkout?key=<caseKey> — the client's case page, the durable
-  // door printed on the thank-you page and Mail 3a. Hash-only lookup.
+async function checkoutRecall(request, env) {
+  // GET /checkout?c=<returnCode> or ?key=<caseKey> — the READ-ONLY
+  // recall image of the checkout, painted from the session record
+  // alone (plan v3): same UI as the live page, choices shown as
+  // [x] / [] text. The single exception: the step that still awaits
+  // the client's own action (consent, or the deposit) stays live
+  // inside the picture.
   const url = new URL(request.url);
-  const key = url.searchParams.get("key") || "";
-  if (!key) return deadEndPage("This link is not valid.");
   const db = requireDb(env);
-  const row = await db.prepare("SELECT c.case_id, c.email, c.tier, c.fee, c.deposit, c.status, c.paid_at, i.consent_at, i.consent_tier FROM cases c JOIN incidents i ON i.id = c.incident_id WHERE c.case_key_hash = ?").bind(await sha256Hex(key)).first();
-  if (!row) return deadEndPage("This link is not valid.");
-  if (url.searchParams.get("doc") === "agreement" && row.consent_at) {
-    const att = agreementAttachment({ email: row.email, consent_at: row.consent_at, consent_tier: row.consent_tier, case_id: row.case_id });
-    const bytes = Uint8Array.from(atob(att.content), (ch) => ch.charCodeAt(0));
-    return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="Agreement.pdf"`, "strict-transport-security": HSTS } });
+  const keyParam = url.searchParams.get("key") || "";
+  const codeParam = url.searchParams.get("c") || "";
+  let incident = null;
+  let caseRow = null;
+  let returnCode = null;
+  if (keyParam) {
+    caseRow = await db.prepare("SELECT c.*, i.id AS inc_id FROM cases c JOIN incidents i ON i.id = c.incident_id WHERE c.case_key_hash = ?").bind(await sha256Hex(keyParam)).first();
+    if (!caseRow) return deadEndPage("This link is not valid.");
+    incident = await db.prepare("SELECT * FROM incidents WHERE id = ?").bind(caseRow.inc_id).first();
+    if (url.searchParams.get("doc") === "agreement" && incident.consent_at) {
+      const att = agreementAttachment({ email: caseRow.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseRow.case_id });
+      const bytes = Uint8Array.from(atob(att.content), (ch) => ch.charCodeAt(0));
+      return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="Agreement.pdf"`, "strict-transport-security": HSTS } });
+    }
+  } else if (codeParam) {
+    incident = await db.prepare("SELECT * FROM incidents WHERE return_hash = ?").bind(await sha256Hex(codeParam)).first();
+    if (!incident || incident.status !== "confirmed") return deadEndPage("This link is not valid.");
+    returnCode = codeParam;
+    caseRow = await db.prepare("SELECT * FROM cases WHERE incident_id = ?").bind(incident.id).first();
+    // No Step 2 choice yet: this arrival is the first-run continuation,
+    // not a recall — serve the live page; its resume flow picks the
+    // session up from the ?c= code.
+    if (!incident.path) return env.ASSETS.fetch(request);
+  } else {
+    return deadEndPage("This link is not valid.");
   }
-  const balance = row.fee - row.deposit;
-  const lines = [
-    `Project Case ID: <b>${row.case_id}</b>`,
-    `Tier ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${balance}.00 due on your approval of the draft`,
-    `Your capsule endpoint: https://${row.case_id}.keeg.uk`,
-    `Your Short-Form Service Agreement: <a href="/checkout?key=${encodeURIComponent(key)}&doc=agreement" style="color:#111;">Agreement.pdf</a>`,
-    "Next step: reply to your case email with your source documents attached — we build only from what you provide.",
-  ];
-  return depositPage("Your White Capsule case", lines, null);
+  const rec = await recordGet(env, incident.id);
+  if (!rec) return deadEndPage("This link is not valid.");
+  const tierFromStep3 = rec.step3 === "agreement-tier1" ? 1 : rec.step3 === "agreement-tier2" ? 2 : 0;
+  const tier = tierFromStep3 || (caseRow ? caseRow.tier : 0) || incident.consent_tier || 0;
+  const consented = Boolean(incident.consent_at);
+  const liveStep3 = Boolean(returnCode && !caseRow && rec.step3 === "pending" && (incident.path === "B" || rec.step2 === "NDA-completed"));
+  const liveStep4 = Boolean(returnCode && !caseRow && tierFromStep3 && rec.step4 === "pending");
+  if ((liveStep3 || liveStep4) && (!incident.return_expires || incident.return_expires < Date.now() + 5 * 60 * 1000)) {
+    // The recall visit re-arms the session so the live step can act.
+    await db.prepare("UPDATE incidents SET return_expires = ? WHERE id = ?").bind(Date.now() + RETURN_TTL_MS, incident.id).run();
+  }
+  const mark = (on) => (on ? "[x]" : "[]");
+  const ndaLine = `${mark(rec.step2 !== "NDA-neutral")} NDA first — Client sends the NDA; Service Provider returns it executed. Then the Engagement${rec.step2 !== "NDA-neutral" ? ` (status: ${esc(rec.step2)})` : ""}`;
+  const directLine = `${mark(rec.step2 === "NDA-neutral")} Sign the Engagement directly`;
+  const agreement = tier ? agreementFor(tier) : null;
+  const fee = tier === 1 ? 500 : tier === 2 ? 1000 : 0;
+  const docKey = keyParam || rec.case_key || "";
+  const step3Readonly = `
+      <div class="msg">${mark(tier === 1)} Tier 1 — source documents under 50 pages — <b>$500</b></div>
+      <div class="msg">${mark(tier === 2)} Tier 2 — source documents over 50 pages — <b>$1,000</b></div>
+      ${agreement ? `<div style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;"><div style="font-size:17px; font-weight:500; margin-bottom:4px;">${esc(agreement.title)}</div><div style="color:var(--mut);">${esc(agreement.intro)}</div></div>` : ""}
+      <div class="msg" style="margin-top:18px;">${mark(consented)} I consent to the above agreement.${consented ? " (checked)" : ""}</div>
+      ${caseRow ? `<div class="msg">Project Case ID — <b>${esc(caseRow.case_id)}</b>${docKey ? ` · <a href="/checkout?key=${encodeURIComponent(docKey)}&doc=agreement" style="color:#111;">Agreement.pdf</a>` : ""}</div>` : ""}
+      ${rec.step2 === "NDA-in-Process" && rec.step3 === "pending" ? `<div class="msg" style="color:var(--mut);">Please close this page now. The next step arrives by email.</div>` : ""}`;
+  const step3Live = `
+      <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
+        <input type="radio" name="rctier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
+      </label>
+      <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
+        <input type="radio" name="rctier" value="2" style="margin-right:8px;">Tier 2 — source documents over 50 pages — <b>$1,000</b>
+      </label>
+      <div id="rc-agreement" style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;">Select your tier above — the agreement will show its pricing.</div>
+      ${rec.step2 === "NDA-completed" ? `<div class="msg" style="margin-top:18px;">The NDA is completed — the Engagement can be signed now.</div>` : ""}
+      <label style="display:block; margin-top:22px; font-size:16px; cursor:pointer;">
+        <input type="checkbox" id="rc-consent" style="margin-right:8px;">I consent to the above agreement.
+      </label>
+      <button class="action" id="rc-btn" type="button" disabled>Continue →</button>
+      <div class="msg" id="rc-msg" hidden></div>`;
+  const stripeLinks = { 1: "https://buy.stripe.com/9B6aEWcmFc6SdmL9F1c7u01", 2: "https://buy.stripe.com/14A00i9at3Am5Uj9F1c7u02" };
+  const step4Body = caseRow
+    ? `<div class="msg">Deposit received — Project Case ID <b>${esc(caseRow.case_id)}</b></div>
+      <div class="msg">Access endpoint: <b>${esc(rec.access_endpoint || `https://${caseRow.case_id}.keeg.uk/`)}</b></div>
+      <div class="msg" style="color:var(--mut);">Everything from here arrives by email at your registered address.</div>`
+    : liveStep4
+      ? `<div class="msg">Tier ${tier} — deposit due now: <b>$${(fee / 2).toFixed(2)}</b> (50% of $${fee.toFixed(2)}).</div>
+      <a class="action" href="${stripeLinks[tier]}?prefilled_email=${encodeURIComponent(rec.email)}&client_reference_id=${encodeURIComponent(returnCode)}">Make 50% Deposit now →</a>`
+      : `<div class="msg">Deposit — (status: ${esc(rec.step4)})</div>`;
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<title>White Capsule Service — Order Now</title>
+<style>
+  :root{ --mut:#6b6a62; }
+  body{margin:0;background:#fdfcf9;color:#1a1a18;font-family:Inter,system-ui,sans-serif;font-size:16px;line-height:1.6;font-weight:400}
+  main{max-width:960px;margin:0 auto;padding:0 32px 84px;box-sizing:border-box}
+  .hd{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px;padding:28px 0 8px}
+  .lg{font-weight:600;color:#1a1a18;text-decoration:none}
+  .nv{display:flex;gap:28px}
+  .nv a{color:#6b6a62;text-decoration:none;font-size:14px;padding:6px 0;border-bottom:1.5px solid transparent}
+  .band{border-top:1px solid #e6e4dc;padding:40px 0;display:grid;grid-template-columns:200px 1fr;gap:24px 48px}
+  .band:last-of-type{border-bottom:1px solid #e6e4dc}
+  .num{font-size:28px;font-weight:500;line-height:1.1;color:#6b6a62}
+  .band.active .num{color:#1a1a18}
+  .kicker{font-size:13px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;color:#6b6a62;margin-bottom:5px}
+  .name{font-size:22px;font-weight:500}
+  .one{font-size:16px;color:#55554d;margin-top:6px;line-height:1.6}
+  .detail{grid-column:2;margin-top:16px}
+  .action{display:inline-block;margin-top:20px;font:500 15px Inter,sans-serif;padding:12px 22px;border-radius:999px;border:1px solid #1a1a18;color:#fdfcf9;background:#1a1a18;cursor:pointer;text-decoration:none}
+  .action[disabled]{opacity:.45;cursor:default}
+  .msg{margin-top:16px;font-size:16px;line-height:1.6;max-width:780px}
+  .quiet{opacity:.55}
+  @media (max-width:700px){ main{padding:0 16px 56px} .band{grid-template-columns:1fr;gap:6px;padding:28px 0} .num{font-size:22px} .name{font-size:20px} .detail{grid-column:1} }
+</style>
+</head>
+<body>
+<main>
+  <div class="hd"><a class="lg" href="/">White Capsule Service</a><nav class="nv"><a href="/">Home</a><a href="/demo">Demo</a><a href="/pricing">Pricing</a><a href="/checkout">Order Now</a><a href="/contact">Contact</a></nav></div>
+
+  <section class="band">
+    <div class="num">1</div>
+    <div>
+      <div class="kicker">STEP 1</div>
+      <div class="name">Open an Account</div>
+      <div class="one">Email registration, confirmed by email. This address is your delivery and service address — everything is sent here.</div>
+    </div>
+    <div class="detail">
+      <div class="msg">Confirmed — <b>${esc(rec.email)}</b></div>
+      <div class="msg" style="color:var(--mut);">Step 1 is complete.</div>
+    </div>
+  </section>
+
+  <section class="band">
+    <div class="num">2</div>
+    <div>
+      <div class="kicker">STEP 2</div>
+      <div class="name">NDA or not</div>
+      <div class="one">Two ways to proceed — straight to the Engagement, or NDA first.</div>
+    </div>
+    <div class="detail">
+      <div class="msg">${directLine}</div>
+      <div class="msg">${ndaLine}</div>
+      <div class="msg" style="color:var(--mut);">Step 2 is complete.</div>
+    </div>
+  </section>
+
+  <section class="band${liveStep3 ? " active" : ""}">
+    <div class="num">3</div>
+    <div>
+      <div class="kicker">STEP 3</div>
+      <div class="name">Continue</div>
+      <div class="one">Follows the choice you made in Step 2.</div>
+    </div>
+    <div class="detail">${liveStep3 ? step3Live : step3Readonly}</div>
+  </section>
+
+  <section class="band${caseRow || liveStep4 ? "" : " quiet"}${liveStep4 ? " active" : ""}">
+    <div class="num">4</div>
+    <div>
+      <div class="kicker">STEP 4</div>
+      <div class="name">Submit &amp; Deposit</div>
+      <div class="one">The 50% deposit for your tier, by card.</div>
+    </div>
+    <div class="detail">${step4Body}</div>
+  </section>
+</main>
+${liveStep3 ? `<script>
+  (function () {
+    var code = ${JSON.stringify(returnCode)};
+    var selTier = null;
+    var box = document.getElementById("rc-consent");
+    var btn = document.getElementById("rc-btn");
+    var msg = document.getElementById("rc-msg");
+    function gate() { btn.disabled = !(box.checked && selTier); }
+    document.querySelectorAll('input[name="rctier"]').forEach(function (r) {
+      r.addEventListener("change", function () {
+        selTier = Number(r.value);
+        fetch("/checkout/agreement?tier=" + selTier).then(function (res) { return res.json(); }).then(function (data) {
+          var html = '<div style="font-size:17px; font-weight:500; margin-bottom:4px;">' + data.title + "</div>";
+          html += '<div style="color:var(--mut); margin-bottom:10px;">' + data.intro + "</div>";
+          html += data.clauses.map(function (c) { return '<p style="margin:0 0 8px;"><b style="font-weight:500;">' + c.n + ". " + c.h + ".</b> " + c.b + "</p>"; }).join("");
+          html += '<div style="color:var(--mut);">Version ' + data.version + "</div>";
+          document.getElementById("rc-agreement").innerHTML = html;
+        }).catch(function () {});
+        gate();
+      });
+    });
+    box.addEventListener("change", gate);
+    btn.addEventListener("click", function () {
+      btn.disabled = true;
+      msg.hidden = false; msg.textContent = "Recording your consent…";
+      fetch("/checkout/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code, agree: true, tier: selTier }) })
+        .then(function (res) { return res.json().catch(function () { return {}; }); })
+        .then(function (data) {
+          if (data.ok) { try { sessionStorage.setItem("wc-checkout-code", code); } catch (e) {} location.reload(); }
+          else { msg.textContent = data.message || "Something went wrong. Please try again."; btn.disabled = false; }
+        })
+        .catch(function () { msg.textContent = "Could not reach the service. Please try again."; btn.disabled = false; });
+    });
+  })();
+</script>` : ""}
+</body>
+</html>`;
+  return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "strict-transport-security": HSTS } });
 }
 
 // ---- Checkout Step 3: deposit via Stripe Payment Link; a paid deposit opens a case ----
@@ -1071,7 +1364,10 @@ async function checkoutDepositReturn(request, env) {
   const refHash = await sha256Hex(ref);
   const incident = await db.prepare("SELECT id, email, project_code, consent_at, consent_tier FROM incidents WHERE return_hash = ?").bind(refHash).first();
   if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
-  if (sess.payment_status !== "paid") return depositPage("That payment is not complete.", ["No case has been opened. You can return to the checkout and try again."], ref);
+  if (sess.payment_status !== "paid") {
+    await recordPatch(env, incident.id, { step4: "deposit-failed" });
+    return depositPage("That payment is not complete.", ["No case has been opened. You can return to the checkout and try again."], ref);
+  }
   const existing = await db.prepare("SELECT case_id FROM cases WHERE stripe_session = ?").bind(sessionId).first();
   if (existing) return depositPage("Thank you for your order.", [`Your Project Case ID is <b>${existing.case_id}</b> — a copy is in your email, with your agreement attached.`, "Please close this page now. You don't need this page anymore — all future instructions will be delivered to your registered email."], null);
   const amount = Number(sess.amount_total || 0);
@@ -1089,6 +1385,7 @@ async function checkoutDepositReturn(request, env) {
   const caseKey = key128();
   const caseUrl = `https://cap.keeg.uk/checkout?key=${caseKey}`;
   await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at, case_key_hash) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now, await sha256Hex(caseKey)).run();
+  await recordPatch(env, incident.id, { case_id: caseId, case_key: caseKey, step4: "deposit-succeeded", access_endpoint: `https://${caseId}.keeg.uk/` });
   let attachment = null;
   if (incident.consent_at) {
     try { attachment = agreementAttachment({ email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case email still goes out */ }
@@ -1153,8 +1450,8 @@ export default {
       try { return await checkoutSticker(request, env); }
       catch (error) { return deadEndPage("Something went wrong. Write to simon@keeg.uk."); }
     }
-    if (url.pathname === "/checkout" && request.method === "GET" && url.searchParams.has("key")) {
-      try { return await checkoutCasePage(request, env); }
+    if (url.pathname === "/checkout" && request.method === "GET" && (url.searchParams.has("key") || url.searchParams.has("c"))) {
+      try { return await checkoutRecall(request, env); }
       catch (error) { return deadEndPage("Something went wrong. Write to simon@keeg.uk."); }
     }
     if (url.pathname === "/checkout" && request.method === "GET") {
@@ -1207,15 +1504,23 @@ export default {
       try { return await checkoutNdaMark(request, env); }
       catch (error) { return deadEndPage("Something went wrong. Write to simon@keeg.uk."); }
     }
-    if (url.pathname === "/replymail/lookup") {
-      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-      try { return await replyMailLookup(request, env); }
-      catch (error) { return json({ ok: false, message: `Lookup failed: ${error?.message || String(error)}` }, 500); }
+    if (url.pathname === "/replymail" || url.pathname.startsWith("/replymail/")) {
+      // Retired 2026-12-06 (plan v3): /admin is the master console now.
+      return new Response("Not found", { status: 404, headers: { "strict-transport-security": HSTS } });
     }
-    if (url.pathname === "/replymail/send") {
+    if (url.pathname === "/admin") {
+      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+      return adminPage();
+    }
+    if (url.pathname === "/admin/records") {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-      try { return await replyMailSend(request, env); }
-      catch (error) { return json({ ok: false, message: `Send failed: ${error?.message || String(error)}` }, 500); }
+      try { return await adminRecords(request, env); }
+      catch (error) { return json({ ok: false, message: `Records failed: ${error?.message || String(error)}` }, 500); }
+    }
+    if (url.pathname === "/admin/update") {
+      if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+      try { return await adminUpdate(request, env); }
+      catch (error) { return json({ ok: false, message: `Update failed: ${error?.message || String(error)}` }, 500); }
     }
     if (url.pathname === "/checkout/deposit-return") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
