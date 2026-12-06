@@ -772,27 +772,21 @@ const STICKER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 function stickerUrl(incidentId, key) {
   return `https://cap.keeg.uk/checkout?s=${incidentId}.${key}`;
 }
-async function sendPathAClientEmail(env, row, switchUrl) {
-  // Mail A1: reply with your NDA attached. From is simon@keeg.uk (the
-  // service address for ALL communication), which routes replies to
-  // the operator's Gmail.
+async function sendPathAClientEmail(env, row) {
+  // Mail A1 (Simon's streamlined text, 2026-12-06): reply with your
+  // NDA. No skip/switch option is mentioned — there is none. From is
+  // simon@keeg.uk, which routes replies to the operator's Gmail.
   const text = [
-    "You chose to start with your NDA. Your order continues by email from here — you do not need the order page while the NDA is with us.",
+    "You have asked us to sign your NDA. Please reply to this email with the NDA — printable, or an e-sign link. We will sign and reply with the executed copy.",
     "",
-    "Reply to this email with the NDA — a printable copy, or a link to an e-signature page. The Service Provider signs and returns the executed copy; signing may take 1–2 business days.",
-    "",
-    "The return email carries your personal order link. Click it to come back to your order page and sign the Engagement — your account and tier are already saved.",
-    "",
-    `To skip the NDA and sign the Engagement now instead: ${switchUrl}`,
-    "",
-    "White Capsule Service",
-    "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
-    "Simon - 619-837-5544",
+    "Simon C.",
+    "619-837-5544",
+    "LinkedIn: https://www.linkedin.com/in/hsienchen/",
   ].join("\n");
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: "Your White Capsule order — NDA first", text }),
+    body: JSON.stringify({ from: CHECKOUT_FROM, to: [row.email], subject: `Your White Capsule order #${row.project_code || ""} — NDA process`, text }),
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
@@ -833,7 +827,7 @@ async function checkoutPath(request, env) {
   if (!path || (tier !== 0 && tier !== 1 && tier !== 2)) return json({ ok: false, message: "Something went wrong. Please try again." }, 400);
   const db = requireDb(env);
   const codeHash = await sha256Hex(String(body?.code || ""));
-  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, path, sticker_hash FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, path, sticker_hash, project_code FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return json({ ok: false }, 401);
   if (row.consent_at) return json({ ok: false, message: "The Engagement is already signed for this account." }, 400);
   const now = Date.now();
@@ -867,12 +861,10 @@ async function checkoutPath(request, env) {
       .bind(await sha256Hex(key), now, row.id).run();
   }
   await recordPatch(env, row.id, { step2: "NDA-in-Process" });
-  const full = { id: row.id, email: row.email, fork_tier: tier || null };
-  const switchToken = await hmacHex(env.RESEND_API_KEY || "", `switch.${row.id}`);
-  const switchUrl = `https://cap.keeg.uk/checkout/switch?i=${row.id}&t=${switchToken}`;
+  const full = { id: row.id, email: row.email, fork_tier: tier || null, project_code: row.project_code };
   const markToken = await hmacHex(env.RESEND_API_KEY || "", `nda.${row.id}`);
   const markBase = `https://cap.keeg.uk/checkout/nda-mark?i=${row.id}&t=${markToken}`;
-  try { await sendPathAClientEmail(env, full, switchUrl); } catch { /* the fork stands; A1 can be re-sent by hand */ }
+  try { await sendPathAClientEmail(env, full); } catch { /* the fork stands; A1 can be re-sent by hand */ }
   try { await sendPathAOperatorEmail(env, full, sticker, markBase); } catch { /* the fork stands */ }
   return json({ ok: true, path: "A" });
 }
@@ -888,10 +880,13 @@ function deadEndPage(line) {
 }
 async function checkoutSticker(request, env) {
   // GET /checkout?s=<incidentId>.<key> — the sticker landing. Valid:
-  // Path A incident, key hash matches, within 30 days, no case yet.
-  // The click is logged (time/IP/UA, consent-style evidence), then the
-  // sticker wakes the normal 1-hour session and hands the browser to
-  // the order page with the fresh session code.
+  // Path A incident, key hash matches, within 30 days. The click is
+  // logged (time/IP/UA, consent-style evidence), then the sticker
+  // wakes the normal 1-hour session and hands the browser to the
+  // order page with the fresh session code. The sticker is the
+  // client's lifelong key (Simon's sync rule, 2026-12-06): after the
+  // case opens it stays the door — to the case page now, and to the
+  // Private Capsule later; it no longer dies at case opening.
   const url = new URL(request.url);
   const s = url.searchParams.get("s") || "";
   const dot = s.indexOf(".");
@@ -903,8 +898,6 @@ async function checkoutSticker(request, env) {
   if (!row || row.path !== "A" || !row.sticker_hash) return deadEndPage("This link is not valid.");
   if ((await sha256Hex(key)) !== row.sticker_hash) return deadEndPage("This link is not valid.");
   if (!row.sticker_issued_at || row.sticker_issued_at + STICKER_TTL_MS < Date.now()) return deadEndPage("This link has expired. Write to simon@keeg.uk and we will send a fresh one.");
-  const caseRow = await db.prepare("SELECT id FROM cases WHERE incident_id = ?").bind(id).first();
-  if (caseRow) return deadEndPage("This order is already open as a case. Everything from here is in your email.");
   const now = Date.now();
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ua = (request.headers.get("user-agent") || "").slice(0, 300);
@@ -1154,6 +1147,11 @@ async function checkoutRecall(request, env) {
     if (!incident || incident.status !== "confirmed") return deadEndPage("This link is not valid.");
     returnCode = codeParam;
     caseRow = await db.prepare("SELECT * FROM cases WHERE incident_id = ?").bind(incident.id).first();
+    if (url.searchParams.get("doc") === "agreement" && caseRow && incident.consent_at) {
+      const att = agreementAttachment({ email: caseRow.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseRow.case_id });
+      const bytes = Uint8Array.from(atob(att.content), (ch) => ch.charCodeAt(0));
+      return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf", "content-disposition": `attachment; filename="Agreement.pdf"`, "strict-transport-security": HSTS } });
+    }
     // No Step 2 choice yet: this arrival is the first-run continuation,
     // not a recall — serve the live page; its resume flow picks the
     // session up from the ?c= code.
@@ -1179,12 +1177,13 @@ async function checkoutRecall(request, env) {
   const agreement = tier ? agreementFor(tier) : null;
   const fee = tier === 1 ? 500 : tier === 2 ? 1000 : 0;
   const docKey = keyParam || rec.case_key || "";
+  const docHref = docKey ? `/checkout?key=${encodeURIComponent(docKey)}&doc=agreement` : (returnCode && caseRow ? `/checkout?c=${encodeURIComponent(returnCode)}&doc=agreement` : "");
   const step3Readonly = `
       <div class="msg">${mark(tier === 1)} Tier 1 — source documents under 50 pages — <b>$500</b></div>
       <div class="msg">${mark(tier === 2)} Tier 2 — source documents over 50 pages — <b>$1,000</b></div>
       ${agreement ? `<div style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;"><div style="font-size:17px; font-weight:500; margin-bottom:4px;">${escHtml(agreement.title)}</div><div style="color:var(--mut);">${escHtml(agreement.intro)}</div></div>` : ""}
       <div class="msg" style="margin-top:18px;">${mark(consented)} I consent to the above agreement.${consented ? " (checked)" : ""}</div>
-      ${caseRow ? `<div class="msg">Project Case ID — <b>${escHtml(caseRow.case_id)}</b>${docKey ? ` · <a href="/checkout?key=${encodeURIComponent(docKey)}&doc=agreement" style="color:#111;">Agreement.pdf</a>` : ""}</div>` : ""}
+      ${caseRow ? `<div class="msg">Project Case ID — <b>${escHtml(caseRow.case_id)}</b>${docHref ? ` · <a href="${docHref}" style="color:#111;">Agreement.pdf</a>` : ""}</div>` : ""}
       ${rec.step2 === "NDA-in-Process" && rec.step3 === "pending" ? `<div class="msg" style="color:var(--mut);">Please close this page now. The next step arrives by email.</div>` : ""}`;
   const step3Live = `
       <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
@@ -1334,13 +1333,11 @@ ${liveStep3 ? `<script>
 
 // ---- Checkout Step 3: deposit via Stripe Payment Link; a paid deposit opens a case ----
 function mintCaseId(email, digits) {
-  const local = String(email).toLowerCase().split("@")[0] || "";
-  const alphaSegs = local.split(".").filter((s) => /^[a-z]/.test(s)).map((s) => s[0]);
-  let letters;
-  if (alphaSegs.length >= 2) letters = alphaSegs.slice(0, 2).join("");
-  else if (alphaSegs.length === 1) letters = alphaSegs[0] + (local.replace(/[^a-z]/g, "")[1] || "x");
-  else letters = local.replace(/[^a-z0-9]/g, "").slice(0, 2) || "wc";
-  return `${letters}${digits}`;
+  // Simon's naming rule (2026-12-06): every case is pc<3-digit code> —
+  // pc747 for code 747. The public capsule is https://pc747.keeg.uk;
+  // the case name is the DNA of the checkout page and the capsule's
+  // name card alike. (Cases opened before this rule keep their IDs.)
+  return `pc${digits}`;
 }
 function timeDigits(ms) {
   const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms));
@@ -1355,6 +1352,7 @@ async function sendCaseEmail(env, row, attachment) {
     `Project Case ID: ${row.case_id}`,
     `Tier: ${row.tier} — fee $${row.fee}.00 · deposit paid $${row.deposit}.00 · balance $${row.fee - row.deposit}.00 due on your approval of the draft`,
     ...(row.case_url ? [`Your case page — your agreement, deposit and next steps live here: ${row.case_url}`] : []),
+    ...(row.via_sticker ? [`Your case page opens from the personal link in the NDA return email — keep it. That same link is the key to your capsule if you choose a Private Capsule; your public capsule address is https://${row.case_id}.keeg.uk.`] : []),
     ...(attachment ? ["", "Your Short-Form Service Agreement is attached (Agreement.pdf), stamped with your Project Case ID and your capsule endpoint."] : []),
     "",
     "A second email follows with the next steps.",
@@ -1424,7 +1422,7 @@ async function checkoutDepositReturn(request, env) {
   const ref = String(sess.client_reference_id || "");
   const db = requireDb(env);
   const refHash = await sha256Hex(ref);
-  const incident = await db.prepare("SELECT id, email, project_code, consent_at, consent_tier FROM incidents WHERE return_hash = ?").bind(refHash).first();
+  const incident = await db.prepare("SELECT id, email, project_code, consent_at, consent_tier, sticker_hash FROM incidents WHERE return_hash = ?").bind(refHash).first();
   if (!incident) return depositPage("We could not match that payment to a checkout.", ["Please contact White Capsule Service with your Stripe receipt."], null);
   if (sess.payment_status !== "paid") {
     await recordPatch(env, incident.id, { step4: "deposit-failed" });
@@ -1442,19 +1440,29 @@ async function checkoutDepositReturn(request, env) {
   let caseId = mintCaseId(incident.email, incident.project_code || timeDigits(now).slice(-3));
   const clash = await db.prepare("SELECT id FROM cases WHERE case_id = ?").bind(caseId).first();
   if (clash) caseId = `${caseId}${incident.id}`;
-  // The case key: the client's durable door to their case page,
-  // printed on this page and in Mail 3a. Hash only in D1.
-  const caseKey = key128();
-  const caseUrl = `https://cap.keeg.uk/checkout?key=${caseKey}`;
-  await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at, case_key_hash) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now, await sha256Hex(caseKey)).run();
-  await recordPatch(env, incident.id, { case_id: caseId, case_key: caseKey, step4: "deposit-succeeded", access_endpoint: `https://${caseId}.keeg.uk/` });
+  // Key sync (Simon's rule, 2026-12-06): the checkout key and the
+  // capsule key are one DNA. A Path A client's sticker IS the case
+  // key — its hash moves over, and the sticker (already in the
+  // client's hands from the NDA return email) opens the case page
+  // now and the Private Capsule later. A Path B client gets a fresh
+  // key minted here, printed on this page and in Mail 3a. The public
+  // capsule is https://<case_id>.keeg.uk, no key.
+  const synced = !!incident.sticker_hash;
+  const caseKey = synced ? null : key128();
+  const caseKeyHash = synced ? incident.sticker_hash : await sha256Hex(caseKey);
+  const caseUrl = caseKey ? `https://cap.keeg.uk/checkout?key=${caseKey}` : null;
+  await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at, case_key_hash) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now, caseKeyHash).run();
+  await recordPatch(env, incident.id, { case_id: caseId, ...(caseKey ? { case_key: caseKey } : {}), step4: "deposit-succeeded", access_endpoint: `https://${caseId}.keeg.uk/` });
   let attachment = null;
   if (incident.consent_at) {
     try { attachment = agreementAttachment({ email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case email still goes out */ }
   }
-  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit, case_url: caseUrl }, attachment); } catch { /* the case stands; the ID is on this page */ }
+  try { await sendCaseEmail(env, { case_id: caseId, email: incident.email, tier, fee, deposit, case_url: caseUrl, via_sticker: synced }, attachment); } catch { /* the case stands; the ID is on this page */ }
   try { await sendMail3b(env, { case_id: caseId, email: incident.email }); } catch { /* mail 3b can be re-sent by hand; the case stands */ }
-  return depositPage("Thank you for your order.", [`Your Project Case ID is <b>${caseId}</b> — a copy is in your email, with your agreement attached.`, `Your case page — keep this link, it is your door back to your agreement, deposit and next steps: <a href="${caseUrl}" style="color:#111;">${caseUrl}</a>`, "Please close this page now. You don't need this page anymore — all future instructions will be delivered to your registered email."], null);
+  const doorLine = caseUrl
+    ? `Your case page — keep this link, it is your door back to your agreement, deposit and next steps: <a href="${caseUrl}" style="color:#111;">${caseUrl}</a>`
+    : `Your case page opens from the personal link in the NDA return email — that same link is the key to your capsule if you choose a Private Capsule. Your public capsule address is <b>https://${caseId}.keeg.uk</b>.`;
+  return depositPage("Thank you for your order.", [`Your Project Case ID is <b>${caseId}</b> — a copy is in your email, with your agreement attached.`, doorLine, "Please close this page now. You don't need this page anymore — all future instructions will be delivered to your registered email."], null);
 }
 
 export default {
