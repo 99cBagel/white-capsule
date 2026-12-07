@@ -812,33 +812,6 @@ async function sendPathAClientEmail(env, row) {
   });
   if (!res.ok) throw new Error(`Resend ${res.status}`);
 }
-async function sendPathAOperatorEmail(env, row, sticker, markBase) {
-  // Operator notice: the ready-to-paste A4 line + one-click NDA status
-  // marks. A3 (acknowledgment) and A4 (signed return) stay manual.
-  const text = [
-    `Path A chosen — NDA first.`,
-    "",
-    `Client: ${row.email}`,
-    `Tier: ${row.fork_tier || "not picked"}`,
-    `Incident: #${row.id}`,
-    "",
-    "Your steps: (A3) reply to the client's NDA email — \"I received your NDA\"; (A4) return the signed NDA with this line pasted in:",
-    "",
-    `here is the signed NDA, please proceed with White Capsule order page: ${sticker}`,
-    "",
-    "Mark the NDA status (one click each, in order):",
-    `Received: ${markBase}&st=received`,
-    `Returned: ${markBase}&st=returned`,
-    "",
-    "White Capsule Service — operator notice",
-  ].join("\n");
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ from: CHECKOUT_FROM, to: [OPERATOR_EMAIL], subject: `Path A — NDA requested (incident #${row.id}, ${row.email})`, text }),
-  });
-  if (!res.ok) throw new Error(`Resend ${res.status}`);
-}
 async function checkoutPath(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ ok: false }, 400); }
@@ -866,6 +839,11 @@ async function checkoutPath(request, env) {
     sticker = stickerUrl(row.id, key);
     await db.prepare("UPDATE incidents SET path = 'A', nda_status = 'requested', fork_tier = ?, sticker_hash = ?, sticker_issued_at = ? WHERE id = ?")
       .bind(tier || null, await sha256Hex(key), now, row.id).run();
+    // The operator notice email is out of the loop (Simon's word,
+    // 2026-12-06): the sticker lives on the master record instead,
+    // where /admin shows it for the A4 paste-in.
+    await recordEnsure(env, row);
+    try { await db.prepare("UPDATE checkout_records SET sticker = ? WHERE incident_id = ?").bind(sticker, row.id).run(); } catch { /* the fork stands */ }
   } else {
     await db.prepare("UPDATE incidents SET path = 'A', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
     await recordEnsure(env, row);
@@ -881,13 +859,11 @@ async function checkoutPath(request, env) {
     sticker = stickerUrl(row.id, key);
     await db.prepare("UPDATE incidents SET nda_status = 'requested', sticker_hash = ?, sticker_issued_at = ? WHERE id = ?")
       .bind(await sha256Hex(key), now, row.id).run();
+    try { await db.prepare("UPDATE checkout_records SET sticker = ? WHERE incident_id = ?").bind(sticker, row.id).run(); } catch { /* the fork stands */ }
   }
   await recordPatch(env, row.id, { step2: "NDA-in-Process" });
   const full = { id: row.id, email: row.email, fork_tier: tier || null, project_code: row.project_code };
-  const markToken = await hmacHex(env.RESEND_API_KEY || "", `nda.${row.id}`);
-  const markBase = `https://cap.keeg.uk/checkout/nda-mark?i=${row.id}&t=${markToken}`;
   try { await sendPathAClientEmail(env, full); } catch { /* the fork stands; A1 can be re-sent by hand */ }
-  try { await sendPathAOperatorEmail(env, full, sticker, markBase); } catch { /* the fork stands */ }
   return json({ ok: true, path: "A" });
 }
 function deadEndPage(line) {
@@ -1079,6 +1055,7 @@ function adminPage() {
     { k: "case_key", label: "Case key" },
     { k: "step4", label: "Step 4 · Deposit", options: ["pending", "deposit-succeeded", "deposit-failed"] },
     { k: "access_endpoint", label: "Access endpoint" },
+    { k: "sticker", label: "Sticker (A4 paste-in)", ro: true },
     { k: "card_url", label: "Checkout card", ro: true },
     { k: "ip", label: "IP", ro: true, cls: "nowrap" },
     { k: "user_agent", label: "User agent", ro: true, cls: "ua" }
@@ -1215,12 +1192,11 @@ function adminPage() {
 }
 
 async function checkoutRecall(request, env) {
-  // GET /checkout?c=<returnCode> or ?key=<caseKey> — the READ-ONLY
-  // recall image of the checkout, painted from the session record
-  // alone (plan v3): same UI as the live page, choices shown as
-  // [x] / [] text. The single exception: the step that still awaits
-  // the client's own action (consent, or the deposit) stays live
-  // inside the picture.
+  // GET /checkout?c=<sessionOrCardCode> or ?key=<caseKey> — the
+  // checkout card, painted from the session record alone (plan v3):
+  // same UI as the live page. Rendition rule (2026-12-06): a step
+  // that is [yet-to] renders LIVE (the client can click/input it);
+  // a done step renders read-only, choices as [x] / [] text.
   const url = new URL(request.url);
   const db = requireDb(env);
   const keyParam = url.searchParams.get("key") || "";
@@ -1268,8 +1244,23 @@ async function checkoutRecall(request, env) {
   const tierFromStep3 = rec.step3 === "agreement-tier1" ? 1 : rec.step3 === "agreement-tier2" ? 2 : 0;
   const tier = tierFromStep3 || (caseRow ? caseRow.tier : 0) || incident.consent_tier || 0;
   const consented = Boolean(incident.consent_at);
-  const liveStep3 = Boolean(returnCode && !caseRow && rec.step3 === "pending" && (incident.path === "B" || rec.step2 === "NDA-completed"));
-  const liveStep4 = Boolean(returnCode && !caseRow && tierFromStep3 && rec.step4 === "pending");
+  // Rendition rule (Simon's, 2026-12-06): on the checkout card, a
+  // step that is [yet-to] is LIVE — the client can click/input it;
+  // a done step is read-only. A card arrival carries no session, so
+  // when any step is actionable the card wakes one (the sticker
+  // pattern): a fresh session code is minted onto the incident and
+  // embedded for the live steps' posts.
+  const step2YetTo = !incident.path;
+  const step3YetTo = Boolean(!caseRow && rec.step3 === "pending" && (incident.path === "B" || rec.step2 === "NDA-completed"));
+  const step4YetTo = Boolean(!caseRow && tierFromStep3 && rec.step4 === "pending");
+  if (!returnCode && incident.status === "confirmed" && (step2YetTo || step3YetTo || step4YetTo)) {
+    const wakeCode = randomToken();
+    await db.prepare("UPDATE incidents SET return_hash = ?, return_expires = ? WHERE id = ?").bind(await sha256Hex(wakeCode), Date.now() + RETURN_TTL_MS, incident.id).run();
+    returnCode = wakeCode;
+  }
+  const liveStep2 = Boolean(returnCode && step2YetTo && incident.status === "confirmed");
+  const liveStep3 = Boolean(returnCode && step3YetTo);
+  const liveStep4 = Boolean(returnCode && step4YetTo);
   if ((liveStep3 || liveStep4) && (!incident.return_expires || incident.return_expires < Date.now() + 5 * 60 * 1000)) {
     // The recall visit re-arms the session so the live step can act.
     await db.prepare("UPDATE incidents SET return_expires = ? WHERE id = ?").bind(Date.now() + RETURN_TTL_MS, incident.id).run();
@@ -1302,6 +1293,15 @@ async function checkoutRecall(request, env) {
       </label>
       <button class="action" id="rc-btn" type="button" disabled>Continue →</button>
       <div class="msg" id="rc-msg" hidden></div>`;
+  const step2Live = `
+      <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
+        <input type="radio" name="rcpath" value="B" style="margin-right:8px;">Sign the Engagement directly
+      </label>
+      <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
+        <input type="radio" name="rcpath" value="A" style="margin-right:8px;">NDA first — Client sends the NDA; Service Provider returns it executed. Then the Engagement
+      </label>
+      <button class="action" id="rc-path-btn" type="button" disabled>Continue →</button>
+      <div class="msg" id="rc-path-msg" hidden></div>`;
   const stripeLinks = { 1: "https://buy.stripe.com/9B6aEWcmFc6SdmL9F1c7u01", 2: "https://buy.stripe.com/14A00i9at3Am5Uj9F1c7u02" };
   const step4Body = caseRow
     ? `<div class="msg">Deposit received — Project Case ID <b>${escHtml(caseRow.case_id)}</b></div>
@@ -1361,17 +1361,17 @@ async function checkoutRecall(request, env) {
     </div>
   </section>
 
-  <section class="band">
+  <section class="band${liveStep2 ? " active" : ""}">
     <div class="num">2</div>
     <div>
       <div class="kicker">STEP 2</div>
       <div class="name">NDA or not</div>
       <div class="one">Two ways to proceed — straight to the Engagement, or NDA first.</div>
     </div>
-    <div class="detail">
+    <div class="detail">${liveStep2 ? step2Live : `
       <div class="msg">${directLine}</div>
       <div class="msg">${ndaLine}</div>
-      <div class="msg" style="color:var(--mut);">Step 2 is complete.</div>
+      <div class="msg" style="color:var(--mut);">${incident.path ? "Step 2 is complete." : "Step 2 — yet to."}</div>`}
     </div>
   </section>
 
@@ -1424,6 +1424,29 @@ ${liveStep3 ? `<script>
         .then(function (res) { return res.json().catch(function () { return {}; }); })
         .then(function (data) {
           if (data.ok) { try { sessionStorage.setItem("wc-checkout-code", code); } catch (e) {} location.reload(); }
+          else { msg.textContent = data.message || "Something went wrong. Please try again."; btn.disabled = false; }
+        })
+        .catch(function () { msg.textContent = "Could not reach the service. Please try again."; btn.disabled = false; });
+    });
+  })();
+</script>` : ""}
+${liveStep2 ? `<script>
+  (function () {
+    var code = ${JSON.stringify(returnCode)};
+    var btn = document.getElementById("rc-path-btn");
+    var msg = document.getElementById("rc-path-msg");
+    function picked() { var r = document.querySelector('input[name="rcpath"]:checked'); return r ? r.value : null; }
+    document.querySelectorAll('input[name="rcpath"]').forEach(function (r) {
+      r.addEventListener("change", function () { btn.disabled = !picked(); });
+    });
+    btn.addEventListener("click", function () {
+      var p = picked(); if (!p) return;
+      btn.disabled = true;
+      msg.hidden = false; msg.textContent = "Saving your choice…";
+      fetch("/checkout/path", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code: code, path: p }) })
+        .then(function (res) { return res.json().catch(function () { return {}; }); })
+        .then(function (data) {
+          if (data.ok) { location.reload(); }
           else { msg.textContent = data.message || "Something went wrong. Please try again."; btn.disabled = false; }
         })
         .catch(function () { msg.textContent = "Could not reach the service. Please try again."; btn.disabled = false; });
