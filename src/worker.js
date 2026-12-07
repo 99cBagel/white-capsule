@@ -1639,7 +1639,7 @@ async function contactSubmit(request, env) {
       method: "POST",
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({
-        from: CHECKOUT_FROM,
+        from: "White Capsule Service <form@keeg.uk>",
         to: ["simon@keeg.uk"],
         reply_to: email,
         subject: `Contact form — ${name}`,
