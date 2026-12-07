@@ -1324,7 +1324,7 @@ async function checkoutRecall(request, env) {
       <div class="msg" style="color:var(--mut);">Everything from here arrives by email at your registered address.</div>`
     : liveStep4
       ? `<div class="msg">Tier ${tier} — deposit due now: <b>$${(fee / 2).toFixed(2)}</b> (50% of $${fee.toFixed(2)}).</div>
-      <a class="action" href="${stripeLinks[tier]}?prefilled_email=${encodeURIComponent(rec.email)}&client_reference_id=${encodeURIComponent(returnCode)}">Make 50% Deposit now →</a>`
+      <a class="action" href="${stripeLinks[tier]}?prefilled_email=${encodeURIComponent(rec.email)}&client_reference_id=${encodeURIComponent(returnCode)}">Make 50% Deposit now →</a> <a id="wc-test-pay" href="https://buy.stripe.com/6oU14m9atb2O82r7wTc7u00?prefilled_email=${encodeURIComponent(rec.email)}&client_reference_id=${encodeURIComponent(returnCode)}" style="font-size:13px;opacity:.45;margin-left:6px;text-decoration:none">&#128138;</a>`
       : `<div class="msg">Deposit — (status: ${escHtml(rec.step4)})</div>`;
   const html = `<!DOCTYPE html>
 <html lang="en">
