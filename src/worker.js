@@ -710,9 +710,25 @@ async function checkoutConsent(request, env) {
   if (tier !== 1 && tier !== 2) return json({ ok: false, message: "Select Tier 1 or Tier 2 first." }, 400);
   const db = requireDb(env);
   const codeHash = await sha256Hex(String(body?.code || ""));
-  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, project_code FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, consent_tier, project_code FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return json({ ok: false }, 401);
-  if (row.consent_at) return json({ ok: true, already: true, consent_at: row.consent_at, emailed: false });
+  if (row.consent_at) {
+    // The one chance was already used — the incident's consent is the
+    // truth. If the record still shows Step 3 [yet-to] (the operator
+    // reset it in /admin, or the ledger missed the write), complete
+    // the step from the stored consent and send the backup copy, so
+    // Step 3 is always completable and never loops.
+    let emailed = false;
+    const rec = await recordGet(env, row.id);
+    if (rec && rec.step3 === "yet-to" && (row.consent_tier === 1 || row.consent_tier === 2)) {
+      await recordPatch(env, row.id, { step3: `agreement-tier${row.consent_tier}` });
+      try {
+        await sendConsentCopy(env, { id: row.id, email: row.email, consent_at: row.consent_at, consent_tier: row.consent_tier, case_id: mintCaseId(row.email, row.project_code) });
+        emailed = true;
+      } catch { /* the step stands */ }
+    }
+    return json({ ok: true, already: true, consent_at: row.consent_at, emailed });
+  }
   const now = Date.now();
   const ip = request.headers.get("cf-connecting-ip") || "";
   const ua = (request.headers.get("user-agent") || "").slice(0, 300);
