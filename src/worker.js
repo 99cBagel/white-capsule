@@ -749,7 +749,7 @@ async function checkoutConsent(request, env) {
 // ---- The universal checkout_session_record (plan v3) ----
 // One record per session, created at the 3-digit confirm. Every event
 // writes to it; the checkout recall page paints from it alone.
-const RECORD_COLUMNS = ["email", "code", "step2", "step3", "case_id", "case_key", "step4", "access_endpoint"];
+const RECORD_COLUMNS = ["email", "code", "step2", "step3", "case_id", "case_key", "step4", "access_endpoint", "stripe_session", "stripe_payment_intent", "stripe_amount", "stripe_currency", "stripe_link"];
 async function recordCreate(env, incident, request, code) {
   // Best-effort: the ledger never blocks the client flow it records.
   try {
@@ -1069,6 +1069,9 @@ function adminPage() {
     { k: "case_key", label: "Case key" },
     { k: "step4", label: "Step 4 · Deposit", options: ["yet-to", "deposit-succeeded", "deposit-failed"] },
     { k: "access_endpoint", label: "Access endpoint" },
+    { k: "stripe_amount", label: "Paid", ro: true, fmt: "usd", cls: "nowrap" },
+    { k: "stripe_payment_intent", label: "Stripe PI", ro: true, cls: "ua" },
+    { k: "stripe_session", label: "Stripe session", ro: true, cls: "ua" },
     { k: "sticker", label: "Sticker (A4 paste-in)", ro: true },
     { k: "card_url", label: "Checkout card", ro: true },
     { k: "ip", label: "IP", ro: true, cls: "nowrap" },
@@ -1082,6 +1085,7 @@ function adminPage() {
   function fmtVal(f, v) {
     if (v == null || v === "") return "—";
     if (f.fmt === "date") { try { return new Date(v).toLocaleString("en-US", { timeZone: "America/Los_Angeles" }); } catch (e) { return String(v); } }
+    if (f.fmt === "usd") { return "$" + (Number(v) / 100).toFixed(2); }
     return String(v);
   }
   function render() {
@@ -1320,6 +1324,7 @@ async function checkoutRecall(request, env) {
   const stripeLinks = { 1: "https://buy.stripe.com/9B6aEWcmFc6SdmL9F1c7u01", 2: "https://buy.stripe.com/14A00i9at3Am5Uj9F1c7u02" };
   const step4Body = caseRow
     ? `<div class="msg">Deposit received — Project Case ID <b>${escHtml(caseRow.case_id)}</b></div>
+      ${rec.stripe_amount != null ? `<div class="msg">Paid — <b>$${(Number(rec.stripe_amount) / 100).toFixed(2)}</b> via Stripe</div>` : ""}
       <div class="msg">Access endpoint: <b>${escHtml(rec.access_endpoint || `https://${caseRow.case_id}.keeg.uk/`)}</b></div>
       <div class="msg" style="color:var(--mut);">Everything from here arrives by email at your registered address.</div>`
     : liveStep4
@@ -1596,7 +1601,10 @@ async function checkoutDepositReturn(request, env) {
   const caseKeyHash = synced ? incident.sticker_hash : await sha256Hex(caseKey);
   const caseUrl = caseKey ? `https://cap.keeg.uk/checkout?key=${caseKey}` : null;
   await db.prepare("INSERT INTO cases (incident_id, case_id, email, tier, fee, deposit, stripe_session, status, paid_at, created_at, case_key_hash) VALUES (?, ?, ?, ?, ?, ?, ?, 'deposit_paid', ?, ?, ?)").bind(incident.id, caseId, incident.email, tier, fee, deposit, sessionId, now, now, caseKeyHash).run();
-  await recordPatch(env, incident.id, { case_id: caseId, ...(caseKey ? { case_key: caseKey } : {}), step4: "deposit-succeeded", access_endpoint: `https://${caseId}.keeg.uk/` });
+  // Stripe success writes the Stripe data onto the checkout card
+  // (Simon's word, 2026-12-06): session, payment intent, the amount
+  // actually paid, currency, and the payment link used.
+  await recordPatch(env, incident.id, { case_id: caseId, ...(caseKey ? { case_key: caseKey } : {}), step4: "deposit-succeeded", access_endpoint: `https://${caseId}.keeg.uk/`, stripe_session: sessionId, stripe_payment_intent: sess.payment_intent || null, stripe_amount: amount, stripe_currency: sess.currency || null, stripe_link: sess.payment_link || null });
   let attachment = null;
   if (incident.consent_at) {
     try { attachment = agreementAttachment({ email: incident.email, consent_at: incident.consent_at, consent_tier: incident.consent_tier, case_id: caseId }); } catch { /* the case email still goes out */ }
