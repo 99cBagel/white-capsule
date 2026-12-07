@@ -676,13 +676,13 @@ async function sendConsentCopy(env, row) {
     `Agreement version: ${AGREEMENT_VERSION}`,
   ];
   const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
-  const card = await cardCodeFor(env, row.id);
+  const cardUrl = await cardUrlFor(env, row.id);
   const text = [
     "You consented to the Short-Form Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to." + (row.case_id ? " It carries your Project Case ID." : ""),
     "",
     ...stampLines,
     "",
-    `Your checkout card — check the status of your order at any time: https://cap.keeg.uk/checkout?c=${card}`,
+    `Your checkout card — check the status of your order at any time: ${cardUrl}`,
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
