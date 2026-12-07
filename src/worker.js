@@ -1624,6 +1624,33 @@ async function checkoutDepositReturn(request, env) {
   return depositPage("Thank you for your order.", [`Your Project Case ID is <b>${caseId}</b> — a copy is in your email, with your agreement attached.`, doorLine, "Please close this page now. You don't need this page anymore — all future instructions will be delivered to your registered email."], null);
 }
 
+async function contactSubmit(request, env) {
+  const back = (q) => new Response(null, { status: 303, headers: { location: `/contact?${q}`, "strict-transport-security": HSTS } });
+  if (!env.RESEND_API_KEY) return back("error=1");
+  let form;
+  try { form = await request.formData(); } catch { return back("error=1"); }
+  if (String(form.get("website") || "")) return back("sent=1"); // honeypot: a bot filled the hidden field — pretend success, send nothing
+  const name = String(form.get("name") || "").trim().slice(0, 100);
+  const email = String(form.get("email") || "").trim().toLowerCase();
+  const message = String(form.get("message") || "").trim().slice(0, 5000);
+  if (!name || !message || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return back("error=1");
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        from: CHECKOUT_FROM,
+        to: ["simon@keeg.uk"],
+        reply_to: email,
+        subject: `Contact form — ${name}`,
+        text: [`Name: ${name}`, `Email: ${email}`, "", message].join("\n"),
+      }),
+    });
+    if (!res.ok) return back("error=1");
+  } catch { return back("error=1"); }
+  return back("sent=1");
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -1657,11 +1684,21 @@ export default {
       }
       return json({ error: "Not found" }, 404);
     }
+    if (url.pathname === "/contact" && request.method === "POST") return contactSubmit(request, env);
     if (url.pathname === "/contact" && request.method === "GET") {
       const page = env.ASSETS ? await env.ASSETS.fetch(new URL("/contact.html", url.origin)) : null;
       if (page) {
         const headers = new Headers(page.headers);
         headers.set("strict-transport-security", HSTS);
+        const sent = url.searchParams.get("sent") === "1";
+        const error = url.searchParams.get("error") === "1";
+        if (sent || error) {
+          const note = sent
+            ? `<p style="color:#2f5d50;font-weight:500;margin:16px 0 0">Thank you — your message has been sent.</p>`
+            : `<p style="color:#9a3b2e;font-weight:500;margin:16px 0 0">Something went wrong — please try again, or text me instead.</p>`;
+          const html = (await page.text()).replace(`<p class="lead">Feel free to contact me.</p>`, `<p class="lead">Feel free to contact me.</p>` + note);
+          return new Response(html, { status: 200, headers });
+        }
         return new Response(page.body, { status: 200, headers });
       }
       return json({ error: "Not found" }, 404);
