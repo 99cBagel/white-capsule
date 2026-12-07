@@ -1640,7 +1640,10 @@ async function contactSubmit(request, env) {
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({
         from: "White Capsule Service <form@keeg.uk>",
-        to: ["simon@keeg.uk"],
+        // Direct to the mailbox behind simon@keeg.uk: mail sent TO simon@keeg.uk
+        // passes through Cloudflare Email Routing, and Gmail spam-folders the
+        // routed copies (verified 2026-12-07 — direct sends land in Inbox).
+        to: ["presenter.simon@gmail.com"],
         reply_to: email,
         subject: `Contact form — ${name}`,
         text: [`Name: ${name}`, `Email: ${email}`, "", message].join("\n"),
