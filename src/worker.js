@@ -728,7 +728,7 @@ async function recordCreate(env, incident, request, code) {
   try {
     const db = requireDb(env);
     await db.prepare(
-      "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, step4, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'NDA-neutral', 'pending', 'pending', ?)"
+      "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, step4, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'yet-to', 'yet-to', 'yet-to', ?)"
     ).bind(incident.id, Date.now(), request.headers.get("cf-connecting-ip") || "", request.headers.get("user-agent") || "", incident.email, code, Date.now()).run();
   } catch { /* the incident stands */ }
 }
@@ -768,12 +768,12 @@ async function recordEnsure(env, incident) {
     const existing = await recordGet(env, incident.id);
     if (existing) return existing;
     const caseRow = await db.prepare("SELECT * FROM cases WHERE incident_id = ?").bind(incident.id).first();
-    const step2 = incident.nda_status === "returned" ? "NDA-completed" : incident.nda_status === "received" ? "NDA-in-Process" : "NDA-neutral";
-    const step3 = incident.consent_tier === 1 ? "agreement-tier1" : incident.consent_tier === 2 ? "agreement-tier2" : "pending";
+    const step2 = incident.nda_status === "returned" ? "NDA-completed" : incident.nda_status === "received" ? "NDA-in-Process" : incident.path ? "NDA-neutral" : "yet-to";
+    const step3 = incident.consent_tier === 1 ? "agreement-tier1" : incident.consent_tier === 2 ? "agreement-tier2" : "yet-to";
     await db.prepare(
       "INSERT OR IGNORE INTO checkout_records (incident_id, created_at, ip, user_agent, email, code, step2, step3, case_id, case_key, step4, access_endpoint, updated_at) VALUES (?, ?, '', '', ?, ?, ?, ?, ?, NULL, ?, ?, ?)"
     ).bind(incident.id, incident.confirmed_at || Date.now(), incident.email, incident.project_code || null, step2, step3,
-      caseRow ? caseRow.case_id : null, caseRow ? "deposit-succeeded" : "pending",
+      caseRow ? caseRow.case_id : null, caseRow ? "deposit-succeeded" : "yet-to",
       caseRow ? `https://${caseRow.case_id}.keeg.uk/` : null, Date.now()).run();
     return recordGet(env, incident.id);
   } catch { return null; }
@@ -825,6 +825,10 @@ async function checkoutPath(request, env) {
   const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, path, sticker_hash, project_code FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return json({ ok: false }, 401);
   if (row.consent_at) return json({ ok: false, message: "The Engagement is already signed for this account." }, 400);
+  // One chance, non-revertible (Simon's rule, 2026-12-06): the Step 2
+  // choice, once made, stands. A DIFFERENT choice is refused; the
+  // same choice again is the idempotent/recovery path below.
+  if (row.path && row.path !== path) return json({ ok: false, message: "Step 2 is already done — the choice cannot be changed." }, 400);
   const now = Date.now();
   if (path === "B") {
     await db.prepare("UPDATE incidents SET path = 'B', fork_tier = ? WHERE id = ?").bind(tier || null, row.id).run();
@@ -904,23 +908,6 @@ async function checkoutSticker(request, env) {
     .bind(now, ip, ua, await sha256Hex(sessionCode), now + RETURN_TTL_MS, id).run();
   return new Response(null, { status: 302, headers: { location: `https://cap.keeg.uk/checkout?c=${sessionCode}`, "strict-transport-security": HSTS } });
 }
-async function checkoutSwitch(request, env) {
-  // The A1 escape link: flip a Path A incident to Path B and land the
-  // client on their order page, Step 2 open. HMAC-signed, operator key.
-  const url = new URL(request.url);
-  const id = Number(url.searchParams.get("i") || 0);
-  const token = url.searchParams.get("t") || "";
-  if (!id || (await hmacHex(env.RESEND_API_KEY || "", `switch.${id}`)) !== token) return deadEndPage("This link is not valid.");
-  const db = requireDb(env);
-  const row = await db.prepare("SELECT id, consent_at FROM incidents WHERE id = ?").bind(id).first();
-  if (!row || row.consent_at) return deadEndPage("This link is not valid.");
-  const now = Date.now();
-  const sessionCode = randomToken();
-  await db.prepare("UPDATE incidents SET path = 'B', return_hash = ?, return_expires = ? WHERE id = ?")
-    .bind(await sha256Hex(sessionCode), now + RETURN_TTL_MS, id).run();
-  await recordPatch(env, id, { step2: "NDA-neutral" });
-  return new Response(null, { status: 302, headers: { location: `https://cap.keeg.uk/checkout?c=${sessionCode}`, "strict-transport-security": HSTS } });
-}
 async function checkoutNdaMark(request, env) {
   // Operator one-click status marks from the Path A notice email.
   const url = new URL(request.url);
@@ -956,9 +943,9 @@ async function adminRecords(request, env) {
   return json({ ok: true, records });
 }
 const ADMIN_ENUMS = {
-  step2: ["NDA-neutral", "NDA-in-Process", "NDA-completed"],
-  step3: ["pending", "agreement-tier1", "agreement-tier2"],
-  step4: ["pending", "deposit-succeeded", "deposit-failed"],
+  step2: ["yet-to", "NDA-neutral", "NDA-in-Process", "NDA-completed"],
+  step3: ["yet-to", "agreement-tier1", "agreement-tier2"],
+  step4: ["yet-to", "deposit-succeeded", "deposit-failed"],
 };
 async function adminUpdate(request, env) {
   let body;
@@ -1049,11 +1036,11 @@ function adminPage() {
     { k: "created_at", label: "Created", ro: true, fmt: "date", cls: "nowrap" },
     { k: "email", label: "Step 1 · Email" },
     { k: "code", label: "Step 1 · Code" },
-    { k: "step2", label: "Step 2 · NDA", options: ["NDA-neutral", "NDA-in-Process", "NDA-completed"] },
-    { k: "step3", label: "Step 3", options: ["pending", "agreement-tier1", "agreement-tier2"] },
+    { k: "step2", label: "Step 2 · NDA", options: ["yet-to", "NDA-neutral", "NDA-in-Process", "NDA-completed"] },
+    { k: "step3", label: "Step 3", options: ["yet-to", "agreement-tier1", "agreement-tier2"] },
     { k: "case_id", label: "Case ID" },
     { k: "case_key", label: "Case key" },
-    { k: "step4", label: "Step 4 · Deposit", options: ["pending", "deposit-succeeded", "deposit-failed"] },
+    { k: "step4", label: "Step 4 · Deposit", options: ["yet-to", "deposit-succeeded", "deposit-failed"] },
     { k: "access_endpoint", label: "Access endpoint" },
     { k: "sticker", label: "Sticker (A4 paste-in)", ro: true },
     { k: "card_url", label: "Checkout card", ro: true },
@@ -1250,9 +1237,9 @@ async function checkoutRecall(request, env) {
   // when any step is actionable the card wakes one (the sticker
   // pattern): a fresh session code is minted onto the incident and
   // embedded for the live steps' posts.
-  const step2YetTo = !incident.path;
-  const step3YetTo = Boolean(!caseRow && rec.step3 === "pending" && (incident.path === "B" || rec.step2 === "NDA-completed"));
-  const step4YetTo = Boolean(!caseRow && tierFromStep3 && rec.step4 === "pending");
+  const step2YetTo = rec.step2 === "yet-to";
+  const step3YetTo = Boolean(!caseRow && rec.step3 === "yet-to" && (incident.path === "B" || rec.step2 === "NDA-completed"));
+  const step4YetTo = Boolean(!caseRow && tierFromStep3 && rec.step4 === "yet-to");
   if (!returnCode && incident.status === "confirmed" && (step2YetTo || step3YetTo || step4YetTo)) {
     const wakeCode = randomToken();
     await db.prepare("UPDATE incidents SET return_hash = ?, return_expires = ? WHERE id = ?").bind(await sha256Hex(wakeCode), Date.now() + RETURN_TTL_MS, incident.id).run();
@@ -1278,7 +1265,7 @@ async function checkoutRecall(request, env) {
       ${agreement ? `<div style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;"><div style="font-size:17px; font-weight:500; margin-bottom:4px;">${escHtml(agreement.title)}</div><div style="color:var(--mut);">${escHtml(agreement.intro)}</div></div>` : ""}
       <div class="msg" style="margin-top:18px;">${mark(consented)} I consent to the above agreement.${consented ? " (checked)" : ""}</div>
       ${caseRow ? `<div class="msg">Project Case ID — <b>${escHtml(caseRow.case_id)}</b>${docHref ? ` · <a href="${docHref}" style="color:#111;">Agreement.pdf</a>` : ""}</div>` : ""}
-      ${rec.step2 === "NDA-in-Process" && rec.step3 === "pending" ? `<div class="msg" style="color:var(--mut);">Please close this page now. The next step arrives by email.</div>` : ""}`;
+      ${rec.step2 === "NDA-in-Process" && rec.step3 === "yet-to" ? `<div class="msg" style="color:var(--mut);">Please close this page now. The next step arrives by email.</div>` : ""}`;
   const step3Live = `
       <label style="display:block; font-size:16px; padding:9px 0; cursor:pointer;">
         <input type="radio" name="rctier" value="1" style="margin-right:8px;">Tier 1 — source documents under 50 pages — <b>$500</b>
@@ -1371,7 +1358,7 @@ async function checkoutRecall(request, env) {
     <div class="detail">${liveStep2 ? step2Live : `
       <div class="msg">${directLine}</div>
       <div class="msg">${ndaLine}</div>
-      <div class="msg" style="color:var(--mut);">${incident.path ? "Step 2 is complete." : "Step 2 — yet to."}</div>`}
+      <div class="msg" style="color:var(--mut);">${rec.step2 === "yet-to" ? "Step 2 — yet to." : "Step 2 is complete."}</div>`}
     </div>
   </section>
 
@@ -1699,11 +1686,6 @@ export default {
       if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
       try { return await checkoutPath(request, env); }
       catch (error) { return json({ ok: false, message: `Path choice failed: ${error?.message || String(error)}` }, 500); }
-    }
-    if (url.pathname === "/checkout/switch") {
-      if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-      try { return await checkoutSwitch(request, env); }
-      catch (error) { return deadEndPage("Something went wrong. Write to simon@keeg.uk."); }
     }
     if (url.pathname === "/checkout/nda-mark") {
       if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
