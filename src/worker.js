@@ -676,10 +676,13 @@ async function sendConsentCopy(env, row) {
     `Agreement version: ${AGREEMENT_VERSION}`,
   ];
   const pdf = makePdf(AGREEMENT_TITLE, stampLines, agreementText(row.consent_tier).split("\n").slice(1).join("\n"), `${AGREEMENT_TITLE} · ${AGREEMENT_VERSION} · Consented ${stamp}`);
+  const card = await cardCodeFor(env, row.id);
   const text = [
     "You consented to the Short-Form Service Agreement. Your copy is attached as a PDF, stamped with the date, time, and the registered email it belongs to." + (row.case_id ? " It carries your Project Case ID." : ""),
     "",
     ...stampLines,
+    "",
+    `Your checkout card — check the status of your order at any time: https://cap.keeg.uk/checkout?c=${card}`,
     "",
     "White Capsule Service",
     "Turning White Papers into Agent-Ready Knowledge and Engineering Sandboxes",
@@ -691,6 +694,7 @@ async function sendConsentCopy(env, row) {
     body: JSON.stringify({
       from: CHECKOUT_FROM,
       to: [row.email],
+      bcc: [OPERATOR_EMAIL],
       subject: "Your Short-Form Service Agreement — consented copy (PDF)",
       text,
       attachments: [{ filename: "service-agreement.pdf", content: base64Encode(pdf) }],
@@ -706,7 +710,7 @@ async function checkoutConsent(request, env) {
   if (tier !== 1 && tier !== 2) return json({ ok: false, message: "Select Tier 1 or Tier 2 first." }, 400);
   const db = requireDb(env);
   const codeHash = await sha256Hex(String(body?.code || ""));
-  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at FROM incidents WHERE return_hash = ?").bind(codeHash).first();
+  const row = await db.prepare("SELECT id, email, status, return_expires, consent_at, project_code FROM incidents WHERE return_hash = ?").bind(codeHash).first();
   if (!row || row.status !== "confirmed" || !row.return_expires || row.return_expires < Date.now()) return json({ ok: false }, 401);
   if (row.consent_at) return json({ ok: true, already: true, consent_at: row.consent_at, emailed: false });
   const now = Date.now();
@@ -714,9 +718,16 @@ async function checkoutConsent(request, env) {
   const ua = (request.headers.get("user-agent") || "").slice(0, 300);
   await db.prepare("UPDATE incidents SET consent_at = ?, consent_ip = ?, consent_ua = ?, consent_version = ?, consent_tier = ? WHERE id = ?").bind(now, ip, ua, AGREEMENT_VERSION, tier, row.id).run();
   await recordPatch(env, row.id, { step3: `agreement-tier${tier}` });
-  // The agreement copy (PDF) is sent after Step 3, once the deposit opens
-  // the case, so the PDF can carry the Project Case ID.
-  return json({ ok: true, consent_at: now, emailed: false, tier });
+  // The workflow (Simon's word, 2026-12-06): on signing, email the
+  // client their Agreement PDF for backup. The case name is already
+  // determined — pc<3-digit code> — so the stamp carries it now; the
+  // post-deposit Mail 3a attaches the same PDF again with the case.
+  let emailed = false;
+  try {
+    await sendConsentCopy(env, { id: row.id, email: row.email, consent_at: now, consent_tier: tier, case_id: mintCaseId(row.email, row.project_code) });
+    emailed = true;
+  } catch { /* consent stands; the copy can be re-sent by hand */ }
+  return json({ ok: true, consent_at: now, emailed, tier });
 }
 
 // ---- The universal checkout_session_record (plan v3) ----
@@ -1238,7 +1249,7 @@ async function checkoutRecall(request, env) {
   // pattern): a fresh session code is minted onto the incident and
   // embedded for the live steps' posts.
   const step2YetTo = rec.step2 === "yet-to";
-  const step3YetTo = Boolean(!caseRow && rec.step3 === "yet-to" && (incident.path === "B" || rec.step2 === "NDA-completed"));
+  const step3YetTo = Boolean(!caseRow && rec.step3 === "yet-to");
   const step4YetTo = Boolean(!caseRow && tierFromStep3 && rec.step4 === "yet-to");
   if (!returnCode && incident.status === "confirmed" && (step2YetTo || step3YetTo || step4YetTo)) {
     const wakeCode = randomToken();
@@ -1255,7 +1266,7 @@ async function checkoutRecall(request, env) {
   const mark = (on) => (on ? "[x]" : "[]");
   const ndaLine = `${mark(rec.step2 !== "NDA-neutral")} NDA first — Client sends the NDA; Service Provider returns it executed. Then the Engagement${rec.step2 !== "NDA-neutral" ? ` (status: ${escHtml(rec.step2)})` : ""}`;
   const directLine = `${mark(rec.step2 === "NDA-neutral")} Sign the Engagement directly`;
-  const agreement = tier ? agreementFor(tier) : null;
+  const agreement = tier ? { title: AGREEMENT_TITLE, intro: AGREEMENT_INTRO } : null;
   const fee = tier === 1 ? 500 : tier === 2 ? 1000 : 0;
   const docKey = keyParam || rec.case_key || "";
   const docHref = docKey ? `/checkout?key=${encodeURIComponent(docKey)}&doc=agreement` : (returnCode && caseRow ? `/checkout?c=${encodeURIComponent(returnCode)}&doc=agreement` : "");
@@ -1275,6 +1286,7 @@ async function checkoutRecall(request, env) {
       </label>
       <div id="rc-agreement" style="font-size:15px; line-height:1.6; max-width:900px; margin-top:18px;">Select your tier above — the agreement will show its pricing.</div>
       ${rec.step2 === "NDA-completed" ? `<div class="msg" style="margin-top:18px;">The NDA is completed — the Engagement can be signed now.</div>` : ""}
+      ${rec.step2 === "NDA-in-Process" ? `<div class="msg" style="margin-top:18px;">The NDA is in process. The Engagement can be signed now.</div>` : ""}
       <label style="display:block; margin-top:22px; font-size:16px; cursor:pointer;">
         <input type="checkbox" id="rc-consent" style="margin-right:8px;">I consent to the above agreement.
       </label>
